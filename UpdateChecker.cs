@@ -15,7 +15,7 @@ namespace RocketSkillDesk {
  // One public GitHub API request per launch; optional manual checks (30-second result cache).
  // No authentication, automatic installation, or executable download.
  static class ReleaseCheck {
-  public const string CurrentVersion="1.3.4";
+  public const string CurrentVersion="1.3.5";
   public const int CacheSeconds=30;
   static readonly Regex RepoPattern=new Regex(@"\A([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})\z",RegexOptions.CultureInvariant);
   static readonly Regex VersionPattern=new Regex(@"\A[vV]?[0-9]{1,19}(?:\.[0-9]{1,19}){0,7}\z",RegexOptions.CultureInvariant);
@@ -53,7 +53,7 @@ namespace RocketSkillDesk {
    // Older .NET Framework defaults can lack TLS 1.2; certificate validation remains enabled.
    ServicePointManager.SecurityProtocol=(SecurityProtocolType)3072;
    var req=(HttpWebRequest)WebRequest.Create("https://api.github.com/repos/"+name+"/releases/latest");
-   req.Method="GET";req.UserAgent="sunshine123/"+CurrentVersion;req.Accept="application/vnd.github+json";
+   req.Method="GET";req.UserAgent="RocketSkillDesk/"+CurrentVersion;req.Accept="application/vnd.github+json";
    req.Timeout=8000;req.ReadWriteTimeout=8000;req.AllowAutoRedirect=false;req.UseDefaultCredentials=false;req.Credentials=null;
    using(var resp=(HttpWebResponse)req.GetResponse()){
     if(resp.StatusCode!=HttpStatusCode.OK||resp.ContentLength>2097152)throw new IOException("发布查询失败。");

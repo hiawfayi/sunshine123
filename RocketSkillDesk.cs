@@ -47,7 +47,7 @@ namespace RocketSkillDesk {
  static class Program {
  [STAThread] static void Main() {
   Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-  try { string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据");Directory.CreateDirectory(root);SecureFiles.CheckDirectory(root);string lockPath=Path.Combine(root,".running-lock");SecureFiles.ExistsNoLink(lockPath);using(var instance=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){if(!PasswordGate.Unlock(root))return;Application.Run(new Desk());} } catch(Exception ex) { MessageBox.Show("无法启动sunshine123：\n"+ex.Message,"sunshine123",MessageBoxButtons.OK,MessageBoxIcon.Error); }
+  try { string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据");Directory.CreateDirectory(root);SecureFiles.CheckDirectory(root);string lockPath=Path.Combine(root,".running-lock");SecureFiles.ExistsNoLink(lockPath);using(var instance=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){if(!PasswordGate.Unlock(root))return;Application.Run(new Desk());} } catch(Exception ex) { MessageBox.Show("无法启动火箭技能台：\n"+ex.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error); }
  }
  }
  static class Theme {
@@ -93,7 +93,7 @@ namespace RocketSkillDesk {
  static Form Dialog(string title,int height){return new Form{Text=title,StartPosition=FormStartPosition.CenterScreen,Size=new Size(470,height),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Theme.Paper};}
  public static bool Unlock(string root){
   if(!SecureFiles.ExistsNoLink(PasswordPath(root)))return true;
-  using(var f=Dialog("sunshine123 · 解锁",250)){
+  using(var f=Dialog("火箭技能台 · 解锁",250)){
    var lay=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(24,18,20,12)};f.Controls.Add(lay);
    lay.Controls.Add(Theme.Label("请输入启动密码",17,true));lay.Controls.Add(Theme.Label("本地技能库已启用启动锁",10,false,Theme.Muted));var tb=Box();tb.Dock=DockStyle.None;tb.Width=390;lay.Controls.Add(tb);
    var b=Theme.Button("解锁",(o,e)=>{if(Verify(root,tb.Text)){f.DialogResult=DialogResult.OK;}else{System.Threading.Thread.Sleep(1500);MessageBox.Show(f,"密码不正确，请重新输入。");tb.Clear();tb.Focus();}},true,true);
@@ -129,7 +129,7 @@ namespace RocketSkillDesk {
  Panel categoryPanel, contentPanel;
  bool rendering=false; UpdateController updates;
  public Desk(){
-  Text="sunshine123  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
+  Text="火箭技能台  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
   StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1360,850); AutoScaleMode=AutoScaleMode.Dpi;
   Root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据"); DataPath=Path.Combine(Root,"skills.json"); AssetsPath=Path.Combine(Root,"assets"); Directory.CreateDirectory(AssetsPath);SecureFiles.CheckDirectory(Root);SecureFiles.CheckDirectory(AssetsPath);
   updates=new UpdateController(this,Root);Data=LoadData(); BuildUI(); if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;Save();} Render();Shown+=(o,e)=>updates.Startup();
@@ -152,7 +152,7 @@ namespace RocketSkillDesk {
  void Normalize(Revision s){if(String.IsNullOrEmpty(s.quality))s.quality="待测试";if(s.rating<0||s.rating>10)s.rating=0;if(s.images==null)s.images=new List<Asset>(); if(s.files==null)s.files=new List<Asset>(); if(s.version==null)s.version="v1.0";}
  public bool Save(){
   try{SecureFiles.CheckDirectory(Root);SaveDailyIndex();string data=json.Serialize(Data);if(Encoding.UTF8.GetByteCount(data)>SecureFiles.MaxIndex)throw new IOException("索引超过 64MB；请拆分过大的技能库。");SecureFiles.AtomicWrite(DataPath,tmp=>SecureFiles.WriteTextNew(tmp,data),DataPath+".bak");status.Text="●  已保存到本地";return true;}
-  catch(Exception e){status.Text="保存失败";MessageBox.Show(this,"保存失败，请不要关闭软件：\n"+e.Message,"sunshine123",MessageBoxButtons.OK,MessageBoxIcon.Error);return false;}
+  catch(Exception e){status.Text="保存失败";MessageBox.Show(this,"保存失败，请不要关闭软件：\n"+e.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error);return false;}
  }
  void SaveDailyIndex(){
   try{if(!File.Exists(DataPath))return;string dir=Path.Combine(Root,"index-backups");Directory.CreateDirectory(dir);SecureFiles.CheckDirectory(dir);string f=Path.Combine(dir,DateTime.Today.ToString("yyyyMMdd")+".json");if(!SecureFiles.ExistsNoLink(f))File.Copy(DataPath,f,false);foreach(var old in Directory.GetFiles(dir,"*.json").Where(x=>Regex.IsMatch(Path.GetFileName(x),@"\A[0-9]{8}\.json\z")).OrderByDescending(x=>x).Skip(7)){if(SecureFiles.ExistsNoLink(old))File.Delete(old);}}catch{}
@@ -188,7 +188,7 @@ namespace RocketSkillDesk {
   var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0),Padding=new Padding(0)};root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,255));root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
   var sidebar=new Panel{Dock=DockStyle.Fill,BackColor=Theme.PineDark,Padding=new Padding(12,0,12,0)};root.Controls.Add(sidebar,0,0);
   var sb=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,BackColor=Theme.PineDark};sb.RowStyles.Add(new RowStyle(SizeType.Absolute,99));sb.RowStyles.Add(new RowStyle(SizeType.Percent,100));sb.RowStyles.Add(new RowStyle(SizeType.Absolute,299));sidebar.Controls.Add(sb);
-  var brand=new Panel{Dock=DockStyle.Fill};var logo=new RocketLogo{Location=new Point(4,23)};brand.Controls.Add(logo);var brandName=Theme.Label("sunshine123",17,true,Color.White);brandName.Location=new Point(64,22);brand.Controls.Add(brandName);var brandSub=Theme.Label("离线技能库  v"+ReleaseCheck.CurrentVersion,8,false,Color.FromArgb(195,220,204));brandSub.Location=new Point(65,55);brand.Controls.Add(brandSub);sb.Controls.Add(brand,0,0);
+  var brand=new Panel{Dock=DockStyle.Fill};var logo=new RocketLogo{Location=new Point(4,23)};brand.Controls.Add(logo);var brandName=Theme.Label("火箭技能台",17,true,Color.White);brandName.Location=new Point(64,22);brand.Controls.Add(brandName);var brandSub=Theme.Label("离线技能库  v"+ReleaseCheck.CurrentVersion,8,false,Color.FromArgb(195,220,204));brandSub.Location=new Point(65,55);brand.Controls.Add(brandSub);sb.Controls.Add(brand,0,0);
   nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,BackColor=Theme.PineDark,Padding=new Padding(0,0,0,5)};sb.Controls.Add(nav,0,1);
   var bottom=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(0,6,0,0)};
   foreach(var pair in new[]{new[]{ "导出完整备份","backup"},new[]{"恢复备份 / 导入旧版","restore"},new[]{"打开本地数据目录","folder"},new[]{"启动密码设置","password"},new[]{"检查更新","update"},new[]{"更新仓库设置","repo"}}){var b=Theme.Button(pair[0]);b.Width=225;b.Height=35;b.BackColor=Theme.Pine;b.ForeColor=Color.White;b.FlatAppearance.BorderSize=0;string act=pair[1];b.Click+=(o,e)=>{if(act=="backup")Backup();else if(act=="restore")Restore();else if(act=="password")PasswordGate.Settings(this,Root);else if(act=="update")updates.Check(true);else if(act=="repo")updates.Settings();else Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+Root+"\"");};if(act=="update")updates.StatusChanged+=text=>b.Text=text;bottom.Controls.Add(b);}
@@ -281,7 +281,7 @@ namespace RocketSkillDesk {
  void Detail(Skill s){
   using(var d=new DetailDialog(this,s)){var r=d.ShowDialog(this);if(r==DialogResult.Retry)EditSkill(s);else if(r==DialogResult.Abort&&MessageBox.Show(this,"删除此技能包和历史记录？建议先备份。","确认删除",MessageBoxButtons.YesNo)==DialogResult.Yes){Data.skills.RemoveAll(x=>x.id==s.id);Save();Render();}else Render();}
  }
- public void Copy(string s){try{if(!String.IsNullOrEmpty(s)){Clipboard.SetText(s);MessageBox.Show(this,"技能内容已复制。","sunshine123");}else MessageBox.Show(this,"此技能没有文字内容。");}catch(Exception e){MessageBox.Show(this,e.Message);}}
+ public void Copy(string s){try{if(!String.IsNullOrEmpty(s)){Clipboard.SetText(s);MessageBox.Show(this,"技能内容已复制。","火箭技能台");}else MessageBox.Show(this,"此技能没有文字内容。");}catch(Exception e){MessageBox.Show(this,e.Message);}}
  public void ExportSkill(Skill s){try{using(var d=new SaveFileDialog{Filter="技能说明 TXT|*.txt",FileName=SafeName(s.name)+"_"+SafeName(s.version)+".txt"}){if(d.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,tmp=>File.WriteAllText(tmp,"技能："+s.name+"\r\n版本："+s.version+"\r\n分类："+Cat(s.category).name+"\r\n\r\n"+s.content+"\r\n\r\n使用说明：\r\n"+s.notes,new UTF8Encoding(true)));}}}catch(Exception ex){MessageBox.Show(this,"导出失败："+ex.Message);}}
  public void ExportRevision(Revision v){
   using(var dlg=new SaveFileDialog{Filter="技能预设包 ZIP|*.zip",FileName=SafeName(v.name)+"_"+SafeName(v.version)+".zip"}){
@@ -394,7 +394,7 @@ namespace RocketSkillDesk {
  }
  public bool IsImage(string p){return new[]{".png",".jpg",".jpeg",".gif",".bmp",".tif",".tiff",".webp"}.Contains(Path.GetExtension(p).ToLowerInvariant());}
  void Backup(){
-  if(!Save())return;using(var d=new SaveFileDialog{FileName="sunshine123备份_"+DateTime.Now.ToString("yyyyMMdd_HHmm")+".zip",Filter="技能库完整备份|*.zip"}){if(d.ShowDialog(this)!=DialogResult.OK)return;
+  if(!Save())return;using(var d=new SaveFileDialog{FileName="火箭技能台备份_"+DateTime.Now.ToString("yyyyMMdd_HHmm")+".zip",Filter="技能库完整备份|*.zip"}){if(d.ShowDialog(this)!=DialogResult.OK)return;
    try{SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,temp=>{
     using(var z=ZipFile.Open(temp,ZipArchiveMode.Create)){z.CreateEntryFromFile(DataPath,"skills.json",CompressionLevel.Optimal);foreach(var a in AllAssets(Data).GroupBy(x=>x.path,StringComparer.OrdinalIgnoreCase).Select(g=>g.First())){string path=AssetPath(a);if(path==null||!File.Exists(path))throw new IOException("附件缺失，无法生成完整备份："+a.name);z.CreateEntryFromFile(path,"assets/"+a.path,CompressionLevel.Optimal);}}
    });MessageBox.Show(this,"已备份技能内容、关联效果图、附件及历史版本。不包含启动锁密码校验文件。");}catch(Exception e){MessageBox.Show(this,e.Message);}
@@ -482,7 +482,7 @@ namespace RocketSkillDesk {
  }
  class DetailDialog:Form{
   Desk desk;Skill s;FlowLayoutPanel gallery;Revision shown;
-  public DetailDialog(Desk owner,Skill skill){desk=owner;s=skill;shown=s;Text="sunshine123 · "+s.name;Size=new Size(1050,830);MinimumSize=new Size(800,620);StartPosition=FormStartPosition.CenterParent;BackColor=Theme.Paper;Font=Theme.Font(10);Build(s);}
+  public DetailDialog(Desk owner,Skill skill){desk=owner;s=skill;shown=s;Text="火箭技能台 · "+s.name;Size=new Size(1050,830);MinimumSize=new Size(800,620);StartPosition=FormStartPosition.CenterParent;BackColor=Theme.Paper;Font=Theme.Font(10);Build(s);}
   void Build(Revision v){
    foreach(Control c in Controls.Cast<Control>().ToList()){DisposeTree(c);Controls.Remove(c);c.Dispose();}
    shown=v;
