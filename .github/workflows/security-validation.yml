@@ -1,0 +1,54 @@
+name: Windows security validation
+on:
+  push:
+    branches: [validation/v1.4.5-security, main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact commit
+        shell: pwsh
+        run: |
+          git init
+          git remote add origin https://github.com/hiawfayi/sunshine123.git
+          git fetch --depth 1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile and test x64 and x86
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtime = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full'
+          Write-Host "NET Framework: Release=$($runtime.Release) Version=$($runtime.Version)"
+          Write-Host "Windows: $([Environment]::OSVersion.Version)"
+          foreach ($arch in @('x64','x86')) {
+            $folder = if ($arch -eq 'x64') { 'Framework64' } else { 'Framework' }
+            $fw = Join-Path $env:WINDIR "Microsoft.NET\$folder\v4.0.30319"
+            $wpf = Join-Path $fw 'WPF'
+            if (!(Test-Path "$wpf\WindowsBase.dll")) { $wpf = $fw }
+            $refs = @('System','System.Core','System.Drawing','System.Windows.Forms','System.Web.Extensions','System.Xaml','System.IO.Compression','System.IO.Compression.FileSystem') | ForEach-Object { "/reference:$fw\$_.dll" }
+            $refs += @("/reference:$wpf\WindowsBase.dll","/reference:$wpf\PresentationCore.dll")
+            foreach($ref in $refs){$dll=$ref.Substring(11);Write-Host "$arch $([IO.Path]::GetFileName($dll)) $((Get-Item $dll).VersionInfo.FileVersion)"}
+            $src = @('RocketSkillDesk.cs','UpdateChecker.cs','HolidayRibbon.cs','Vault.cs')
+            $build = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ("rocket-"+$arch+"-"+[guid]::NewGuid().ToString("N")))
+            $program = Join-Path $build.FullName 'RocketSkillDesk.exe'
+            $test = Join-Path $build.FullName 'SecurityTests.exe'
+            & "$fw\csc.exe" /nologo /noconfig /target:winexe "/platform:$arch" /optimize+ /codepage:65001 /win32icon:RocketSkillDesk.ico "/out:$program" @refs @src
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & "$fw\csc.exe" /nologo /noconfig /target:exe "/platform:$arch" /codepage:65001 /main:RocketSkillDesk.SecurityTests "/out:$test" @refs @src SecurityTests.cs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Write-Host "PASS native $arch build and security tests"
+          }
+      - name: Check current tracked sensitive file names
+        shell: pwsh
+        run: |
+          $hits = @(git -c core.quotepath=false ls-files | Where-Object { $_ -match '(^|/)(\.env(\..*)?|app-lock\.dat|vault\.json|id_rsa|id_ed25519)$|\.(pfx|p12|key|pem|ppk|keystore|jks)$|(^|/)技能库数据/' -and $_ -notmatch '(^|/)\.env\.example$' })
+          Write-Host "Sensitive tracked paths: $($hits.Count)"
+          if ($hits.Count -ne 0) { throw 'Sensitive files tracked; inspect privately.' }

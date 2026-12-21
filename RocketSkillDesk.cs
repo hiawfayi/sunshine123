@@ -11,6 +11,7 @@ using System.Web.Script.Serialization;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
 
 namespace RocketSkillDesk {
  public class Category { public string id {get;set;} public string name {get;set;} public string color {get;set;} public string mark {get;set;} }
@@ -43,9 +44,9 @@ namespace RocketSkillDesk {
  public static void AtomicWrite(string target,Action<string> write,string backup=null){
   string dir=Path.GetDirectoryName(Path.GetFullPath(target));CheckDirectory(dir);ExistsNoLink(target);if(backup!=null)ExistsNoLink(backup);
   string temp=Path.Combine(dir,".rocket-"+Guid.NewGuid().ToString("N")+".tmp");
-  try{write(temp);if(!ExistsNoLink(temp))throw new IOException("未生成文件。");if(ExistsNoLink(target))File.Replace(temp,target,backup,true);else File.Move(temp,target);}finally{if(File.Exists(temp))File.Delete(temp);}
+  try{write(temp);if(!ExistsNoLink(temp))throw new IOException("未生成文件。");if(ExistsNoLink(target))File.Replace(temp,target,backup,true);else File.Move(temp,target);}finally{if(ExistsNoLink(temp))File.Delete(temp);}
  }
- public static void WriteTextNew(string path,string txt){using(var fs=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var sw=new StreamWriter(fs,new UTF8Encoding(false)))sw.Write(txt);}
+ public static void WriteTextNew(string path,string txt,bool bom=false){using(var fs=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var sw=new StreamWriter(fs,new UTF8Encoding(bom)))sw.Write(txt);}
  public static bool IsInside(string dir,string file){string root=Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;return Path.GetFullPath(file).StartsWith(root,StringComparison.OrdinalIgnoreCase);}
  internal static bool SafeExportSyntax(string target){
   if(String.IsNullOrWhiteSpace(target)||target.Any(Char.IsControl))return false;
@@ -63,10 +64,24 @@ namespace RocketSkillDesk {
   }
   return drive||segments.Length>=3;
  }
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+ static extern uint GetLongPathName(string shortPath,StringBuilder longPath,uint capacity);
+ static string CanonicalExisting(string path){
+  string full=Path.GetFullPath(path);if(!ExistsNoLink(full))throw new IOException("路径不存在。");
+  var buffer=new StringBuilder(32768);uint n=GetLongPathName(full,buffer,(uint)buffer.Capacity);
+  if(n==0||n>=buffer.Capacity)throw new IOException("无法安全解析目标路径。");
+  string expanded=Path.GetFullPath(buffer.ToString());ExistsNoLink(expanded);return expanded;
+ }
+ internal static bool IsProgramFile(string filename){
+  return new[]{"RocketSkillDesk.cs","UpdateChecker.cs","HolidayRibbon.cs","Vault.cs","SecurityTests.cs","RocketSkillDesk.ico","launch.cmd","test-security.cmd","README.md","使用说明.txt","加密发布说明.txt"}.Contains(filename,StringComparer.OrdinalIgnoreCase)||Regex.IsMatch(filename,@"\ARocketSkillDesk(?:_v[0-9.]+)?\.exe(?:\.config)?\z",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant)||Path.GetExtension(filename).Equals(".dll",StringComparison.OrdinalIgnoreCase);
+ }
  public static void ValidateExport(string root,string target){
   if(!SafeExportSyntax(target))throw new IOException("导出路径无效（禁止设备名、数据流及路径别名）。");
-  if(IsInside(root,target)||String.Equals(Path.GetFullPath(root),Path.GetFullPath(target),StringComparison.OrdinalIgnoreCase))throw new IOException("请导出到技能库数据目录外。");
-  ExistsNoLink(target);
+  string full=Path.GetFullPath(target),data=CanonicalExisting(root),folder=CanonicalExisting(Path.GetDirectoryName(full));
+  string resolved=ExistsNoLink(full)?CanonicalExisting(full):Path.Combine(folder,Path.GetFileName(full));
+  if(IsInside(data,resolved)||String.Equals(data,resolved,StringComparison.OrdinalIgnoreCase))throw new IOException("请导出到技能库数据目录外。");
+  string program=CanonicalExisting(AppDomain.CurrentDomain.BaseDirectory);
+  if(String.Equals(program.TrimEnd(Path.DirectorySeparatorChar),Path.GetDirectoryName(resolved).TrimEnd(Path.DirectorySeparatorChar),StringComparison.OrdinalIgnoreCase)&&IsProgramFile(Path.GetFileName(resolved)))throw new IOException("不能覆盖火箭技能台程序文件，请选择其他目录。");
  }
  }
  static class Program {
@@ -75,22 +90,101 @@ namespace RocketSkillDesk {
   try { string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据");Directory.CreateDirectory(root);SecureFiles.CheckDirectory(root);string lockPath=Path.Combine(root,".running-lock");SecureFiles.ExistsNoLink(lockPath);using(var instance=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){if(!Vault.UnlockIfNeeded(root))return;try{Application.Run(new Desk());}finally{if(Vault.Active!=null){Vault.Active.Dispose();Vault.Active=null;}}} } catch(Exception ex) { MessageBox.Show("无法启动火箭技能台：\n"+ex.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error); }
  }
  }
+ // Validate the bounded central-directory structure before ZipArchive creates
+ // entry objects. Accept normal single-volume ZIP and ZIP64 without extracting.
+ static class ZipPreflight {
+  const long MaxDirectory=64L*1024*1024;
+  static void Read(Stream s,byte[] b,int count){int pos=0;while(pos<count){int n=s.Read(b,pos,count-pos);if(n<=0)throw new IOException("ZIP 元数据不完整。");pos+=n;}}
+  static long UInt64Position(byte[] b,int pos){ulong n=BitConverter.ToUInt64(b,pos);if(n>Int64.MaxValue)throw new IOException("ZIP64 元数据超限。");return (long)n;}
+  static void Fail(){throw new IOException("ZIP 目录格式无效或超过安全限制。");}
+  internal static void Validate(Stream s){
+   if(!s.CanSeek||s.Position!=0||s.Length<22)Fail();
+   try{
+    int tailSize=(int)Math.Min(s.Length,65557L);long tailStart=s.Length-tailSize;var tail=new byte[tailSize];s.Position=tailStart;Read(s,tail,tailSize);
+    int e=-1;for(int i=tailSize-22;i>=0;i--)if(BitConverter.ToUInt32(tail,i)==0x06054b50U){e=i;break;}
+    if(e<0||e+22+BitConverter.ToUInt16(tail,e+20)!=tailSize)Fail();
+    if(BitConverter.ToUInt16(tail,e+4)!=0||BitConverter.ToUInt16(tail,e+6)!=0)Fail();
+    long count=BitConverter.ToUInt16(tail,e+10),diskCount=BitConverter.ToUInt16(tail,e+8),size=BitConverter.ToUInt32(tail,e+12),offset=BitConverter.ToUInt32(tail,e+16),end=tailStart+e;
+    bool zip64=count==65535||diskCount==65535||size==UInt32.MaxValue||offset==UInt32.MaxValue;
+    if(zip64){
+     if(end<20)Fail();var loc=new byte[20];s.Position=end-20;Read(s,loc,20);
+     if(BitConverter.ToUInt32(loc,0)!=0x07064b50U||BitConverter.ToUInt32(loc,4)!=0||BitConverter.ToUInt32(loc,16)!=1)Fail();
+     long record=UInt64Position(loc,8);if(record>end-20-56)Fail();var z=new byte[56];s.Position=record;Read(s,z,56);
+     if(BitConverter.ToUInt32(z,0)!=0x06064b50U||UInt64Position(z,4)<44||UInt64Position(z,4)!=end-20-record-12||BitConverter.ToUInt32(z,16)!=0||BitConverter.ToUInt32(z,20)!=0)Fail();
+     long actualCount=UInt64Position(z,32),actualDisk=UInt64Position(z,24),actualSize=UInt64Position(z,40),actualOffset=UInt64Position(z,48);
+     if((count!=65535&&count!=actualCount)||(diskCount!=65535&&diskCount!=actualDisk)||(size!=UInt32.MaxValue&&size!=actualSize)||(offset!=UInt32.MaxValue&&offset!=actualOffset))Fail();
+     count=actualCount;diskCount=actualDisk;size=actualSize;offset=actualOffset;end=record;
+    }
+    if(count!=diskCount||count>SecureFiles.MaxEntries||size>MaxDirectory||offset>end||size!=end-offset)Fail();
+    long directoryEnd=offset+size;s.Position=offset;var header=new byte[46];long actual=0;
+    while(s.Position<directoryEnd){
+     long remaining=directoryEnd-s.Position;if(remaining<4)Fail();Read(s,header,4);
+     uint sig=BitConverter.ToUInt32(header,0);s.Position-=4;
+     if(sig==0x05054b50U){if(remaining<6)Fail();Read(s,header,6);if(6L+BitConverter.ToUInt16(header,4)!=remaining)Fail();s.Position=directoryEnd;break;}
+     if(sig!=0x02014b50U||remaining<46||++actual>SecureFiles.MaxEntries||actual>count)Fail();
+     Read(s,header,46);long variable=(long)BitConverter.ToUInt16(header,28)+BitConverter.ToUInt16(header,30)+BitConverter.ToUInt16(header,32);
+     if(variable>remaining-46||BitConverter.ToUInt16(header,34)!=0)Fail();s.Position+=variable;
+    }
+    if(actual!=count)Fail();
+   }finally{s.Position=0;}
+  }
+ }
  static class ImagePreflight {
+  internal const long MaxPixels=40000000L;
+  internal const long MaxBytes=40L*1024*1024;
   static uint BE(byte[] b,int p){return ((uint)b[p]<<24)|((uint)b[p+1]<<16)|((uint)b[p+2]<<8)|b[p+3];}
-  static bool Dimensions(long w,long h){return w>0&&h>0&&w<=40000000L&&h<=40000000L&&w*h<=40000000L;}
+  static uint LE(byte[] b,int p){return BitConverter.ToUInt32(b,p);}
+  static int U16(byte[] b,int p,bool le){return le?b[p]+256*b[p+1]:256*b[p]+b[p+1];}
+  static uint U32(byte[] b,int p,bool le){return le?LE(b,p):BE(b,p);}
+  static int U24(byte[] b,int p){return b[p]+256*b[p+1]+65536*b[p+2];}
+  internal static bool Dimensions(long w,long h){return w>0&&h>0&&w<=MaxPixels&&h<=MaxPixels&&w*h<=MaxPixels;}
+  static bool ReadAt(Stream s,long pos,byte[] b,int n){if(pos<0||n<0||pos>s.Length-n)return false;s.Position=pos;int got=0;while(got<n){int r=s.Read(b,got,n-got);if(r<=0)return false;got+=r;}return true;}
+  static bool Four(byte[] b,int p,string magic){return b[p]==magic[0]&&b[p+1]==magic[1]&&b[p+2]==magic[2]&&b[p+3]==magic[3];}
+  static bool Jpeg(Stream s){
+   var b=new byte[8];long p=2;int segments=0;
+   while(p<s.Length&&++segments<=65536){
+    if(!ReadAt(s,p,b,1)||b[0]!=255)return false;int padding=0;do{p++;if(++padding>4096||!ReadAt(s,p,b,1))return false;}while(b[0]==255);
+    int marker=b[0];p++;if(marker==0||marker==0xd9||marker==0xda||marker==0xd8)return false;
+    if(marker==1||(marker>=0xd0&&marker<=0xd7))continue;
+    if(!ReadAt(s,p,b,2))return false;int size=U16(b,0,false);if(size<2||p>s.Length-size)return false;
+    bool sof=marker>=0xc0&&marker<=0xcf&&marker!=0xc4&&marker!=0xc8&&marker!=0xcc;
+    if(sof){if(size<8||!ReadAt(s,p+2,b,6))return false;int components=b[5];return components>0&&size>=8+3*components&&Dimensions(U16(b,3,false),U16(b,1,false));}
+    p+=size;
+   }return false;
+  }
+  static bool WebP(Stream s,byte[] b){
+   long end=8L+LE(b,4);if(end!=s.Length||end<20)return false;
+   if(!ReadAt(s,12,b,8))return false;long size=LE(b,4);if(size>end-20)return false;
+   bool extended=Four(b,0,"VP8X"),lossless=Four(b,0,"VP8L"),lossy=Four(b,0,"VP8 ");
+   if(extended)return size==10&&ReadAt(s,20,b,10)&&Dimensions(1+U24(b,4),1+U24(b,7));
+   if(lossless){if(size<5||!ReadAt(s,20,b,5)||b[0]!=0x2f)return false;uint bits=LE(b,1);return Dimensions(1+(bits&0x3fff),1+((bits>>14)&0x3fff));}
+   if(lossy)return size>=10&&ReadAt(s,20,b,10)&&(b[0]&1)==0&&b[3]==0x9d&&b[4]==1&&b[5]==0x2a&&Dimensions(U16(b,6,true)&0x3fff,U16(b,8,true)&0x3fff);
+   return false;
+  }
+  static bool Tiff(Stream s,byte[] b,bool le){
+   if(U16(b,2,le)!=42)return false;long next=U32(b,4,le);var seen=new HashSet<long>();int pages=0,totalEntries=0;
+   while(next!=0){
+    if(next<8||!seen.Add(next)||++pages>256||!ReadAt(s,next,b,2))return false;int entries=U16(b,0,le);if(entries<1||entries>4096||(totalEntries+=entries)>32768||next>s.Length-6L-12L*entries)return false;
+    long w=0,h=0;for(int i=0;i<entries;i++){if(!ReadAt(s,next+2L+12L*i,b,12))return false;int tag=U16(b,0,le);if(tag!=256&&tag!=257)continue;int type=U16(b,2,le);if(U32(b,4,le)!=1||(type!=3&&type!=4))return false;long dim=type==3?U16(b,8,le):U32(b,8,le);if(tag==256){if(w!=0)return false;w=dim;}else{if(h!=0)return false;h=dim;}}
+    if(!Dimensions(w,h)||!ReadAt(s,next+2L+12L*entries,b,4))return false;next=U32(b,0,le);
+   }return pages>0;
+  }
   internal static bool IsSupported(Stream source,string extension){
-   var b=new byte[32];int n=0;while(n<b.Length){int r=source.Read(b,n,b.Length-n);if(r==0)break;n+=r;}
-   if(n>=8&&b[0]==137&&b[1]==80&&b[2]==78&&b[3]==71&&b[4]==13&&b[5]==10&&b[6]==26&&b[7]==10)
-    return n>=24&&BE(b,8)==13&&b[12]==73&&b[13]==72&&b[14]==68&&b[15]==82&&Dimensions(BE(b,16),BE(b,20));
-   if(n>=6&&b[0]==71&&b[1]==73&&b[2]==70&&b[3]==56&&(b[4]==55||b[4]==57)&&b[5]==97)
-    return n>=10&&Dimensions(b[6]+256*b[7],b[8]+256*b[9]);
-   if(n>=2&&b[0]==66&&b[1]==77){
-    if(n<18)return false;uint dib=BitConverter.ToUInt32(b,14);
-    if(dib==12)return n>=22&&Dimensions(BitConverter.ToUInt16(b,18),BitConverter.ToUInt16(b,20));
-    if(dib>=40)return n>=26&&Dimensions(BitConverter.ToInt32(b,18),Math.Abs((long)BitConverter.ToInt32(b,22)));
-   }
-   // JPEG, WebP, TIFF and uncommon bitmap headers retain the existing decoder checks.
-   return n>=8;
+   if(!source.CanSeek||source.Length<8||source.Length>MaxBytes)return false;string ext=(extension??"").ToLowerInvariant();var b=new byte[32];int n=(int)Math.Min(source.Length,b.Length);
+   try{
+    if(!ReadAt(source,0,b,n))return false;
+    if(ext==".png")return n>=24&&b[0]==137&&Four(b,1,"PNG\r")&&b[5]==10&&b[6]==26&&b[7]==10&&BE(b,8)==13&&Four(b,12,"IHDR")&&Dimensions(BE(b,16),BE(b,20));
+    if(ext==".gif")return n>=10&&Four(b,0,"GIF8")&&(b[4]==55||b[4]==57)&&b[5]==97&&Dimensions(U16(b,6,true),U16(b,8,true));
+    if(ext==".bmp"){
+     if(n<18||b[0]!=66||b[1]!=77)return false;uint dib=LE(b,14);
+     if(dib==12)return n>=22&&Dimensions(U16(b,18,true),U16(b,20,true));
+     return dib>=40&&n>=26&&Dimensions(BitConverter.ToInt32(b,18),Math.Abs((long)BitConverter.ToInt32(b,22)));
+    }
+    if(ext==".jpg"||ext==".jpeg")return b[0]==255&&b[1]==216&&Jpeg(source);
+    if(ext==".webp")return n>=20&&Four(b,0,"RIFF")&&Four(b,8,"WEBP")&&WebP(source,b);
+    if(ext==".tif"||ext==".tiff")return ((b[0]==73&&b[1]==73)||(b[0]==77&&b[1]==77))&&Tiff(source,b,b[0]==73);
+    return false;
+   }catch(IOException){return false;}finally{source.Position=0;}
   }
  }
  static class Theme {
@@ -138,12 +232,12 @@ namespace RocketSkillDesk {
  static bool Verify(string root,string password){
   try{if(password==null||password.Length>1024)return false;var lines=SecureFiles.ReadText(PasswordPath(root),512).Split(new[]{"\r\n","\n"},StringSplitOptions.RemoveEmptyEntries);if(lines.Length!=2)return false;
    byte[] expected=Convert.FromBase64String(lines[1]),salt=Convert.FromBase64String(lines[0]);if(expected.Length!=32||salt.Length!=24)return false;byte[] actual=Derive(password,salt);int diff=expected.Length^actual.Length;
-   for(int i=0;i<Math.Min(expected.Length,actual.Length);i++)diff|=expected[i]^actual[i];return diff==0;
+   try{for(int i=0;i<Math.Min(expected.Length,actual.Length);i++)diff|=expected[i]^actual[i];return diff==0;}finally{Array.Clear(actual,0,actual.Length);Array.Clear(expected,0,expected.Length);}
   }catch{return false;}
  }
  static void SavePassword(string root,string password){
   var salt=new byte[24];using(var rng=new RNGCryptoServiceProvider())rng.GetBytes(salt);
-  string path=PasswordPath(root);SecureFiles.AtomicWrite(path,temp=>SecureFiles.WriteTextNew(temp,Convert.ToBase64String(salt)+"\r\n"+Convert.ToBase64String(Derive(password,salt))+"\r\n"));
+  byte[] verifier=Derive(password,salt);try{string path=PasswordPath(root);SecureFiles.AtomicWrite(path,temp=>SecureFiles.WriteTextNew(temp,Convert.ToBase64String(salt)+"\r\n"+Convert.ToBase64String(verifier)+"\r\n"));}finally{Array.Clear(verifier,0,verifier.Length);}
  }
  static TextBox Box(){var tb=Theme.Text();tb.UseSystemPasswordChar=true;tb.MaxLength=1024;tb.Dock=DockStyle.Top;tb.Height=34;return tb;}
  static Form Dialog(string title,int height){return new Form{Text=title,StartPosition=FormStartPosition.CenterScreen,Size=new Size(470,height),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Theme.Paper};}
@@ -235,7 +329,8 @@ namespace RocketSkillDesk {
  void Validate(LibraryData d){
   if(d==null||d.categories==null||d.categories.Count==0||d.skills==null)throw new Exception("技能库格式无效。");
   if(d.categories.Any(c=>c==null||String.IsNullOrWhiteSpace(c.id)||String.IsNullOrWhiteSpace(c.name))||d.categories.Select(c=>c.id).Distinct().Count()!=d.categories.Count)throw new Exception("分类数据无效。");
-  if(d.skills.Any(s=>s==null||String.IsNullOrWhiteSpace(s.id)||String.IsNullOrWhiteSpace(s.name)||!d.categories.Any(c=>c.id==s.category))||d.skills.Select(s=>s.id).Distinct().Count()!=d.skills.Count)throw new Exception("技能数据无效。");
+  var categoryIds=new HashSet<string>(d.categories.Select(c=>c.id),StringComparer.Ordinal);
+  if(d.skills.Any(s=>s==null||String.IsNullOrWhiteSpace(s.id)||String.IsNullOrWhiteSpace(s.name)||!categoryIds.Contains(s.category))||d.skills.Select(s=>s.id).Distinct().Count()!=d.skills.Count)throw new Exception("技能数据无效。");
   foreach(var s in d.skills){Normalize(s); if(s.history==null)s.history=new List<Revision>();foreach(var h in s.history){if(h==null)throw new IOException("历史版本无效。");Normalize(h);}} foreach(var a in AllAssets(d)){if(a==null||String.IsNullOrWhiteSpace(a.name)||!SecureFiles.ValidAssetName(a.path))throw new IOException("存在非法附件文件名。");}
  }
  IEnumerable<Asset> AllAssets(LibraryData d){return d.skills.SelectMany(x=>new Revision[]{x}.Concat(x.history??new List<Revision>())).SelectMany(r=>r.images.Concat(r.files));}
@@ -467,7 +562,7 @@ namespace RocketSkillDesk {
   using(var d=new DetailDialog(this,s)){var r=d.ShowDialog(this);if(r==DialogResult.Retry)EditSkill(s);else if(r==DialogResult.Abort&&MessageBox.Show(this,"删除此技能包和历史记录？建议先备份。","确认删除",MessageBoxButtons.YesNo)==DialogResult.Yes){Data.skills.RemoveAll(x=>x.id==s.id);Save();Render();}else Render();}
  }
  public void Copy(string s){try{if(!String.IsNullOrEmpty(s)){Clipboard.SetText(s);MessageBox.Show(this,"技能内容已复制。","火箭技能台");}else MessageBox.Show(this,"此技能没有文字内容。");}catch(Exception e){MessageBox.Show(this,e.Message);}}
- public void ExportSkill(Skill s){if(!ConfirmPlainExport())return;try{using(var d=new SaveFileDialog{Filter="技能说明 TXT|*.txt",FileName=SafeName(s.name)+"_"+SafeName(s.version)+".txt"}){if(d.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,tmp=>File.WriteAllText(tmp,"技能："+s.name+"\r\n版本："+s.version+"\r\n分类："+Cat(s.category).name+"\r\n\r\n"+s.content+"\r\n\r\n使用说明：\r\n"+s.notes,new UTF8Encoding(true)));}}}catch(Exception ex){MessageBox.Show(this,"导出失败："+ex.Message);}}
+ public void ExportSkill(Skill s){if(!ConfirmPlainExport())return;try{using(var d=new SaveFileDialog{Filter="技能说明 TXT|*.txt",FileName=SafeName(s.name)+"_"+SafeName(s.version)+".txt"}){if(d.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,tmp=>SecureFiles.WriteTextNew(tmp,"技能："+s.name+"\r\n版本："+s.version+"\r\n分类："+Cat(s.category).name+"\r\n\r\n"+s.content+"\r\n\r\n使用说明：\r\n"+s.notes,true));}}}catch(Exception ex){MessageBox.Show(this,"导出失败："+ex.Message);}}
  public void ExportRevision(Revision v){if(!ConfirmPlainExport())return;
   using(var dlg=new SaveFileDialog{Filter="技能预设包 ZIP|*.zip",FileName=SafeName(v.name)+"_"+SafeName(v.version)+".zip"}){
    if(dlg.ShowDialog(this)!=DialogResult.OK)return;
@@ -487,7 +582,7 @@ namespace RocketSkillDesk {
     }
  }
  void WriteZipText(ZipArchive z,string path,string txt){using(var w=new StreamWriter(z.CreateEntry(path).Open(),new UTF8Encoding(false)))w.Write(txt??"");}
- string SafeName(string n){n=n??"skill";foreach(char c in Path.GetInvalidFileNameChars())n=n.Replace(c,'_');n=n.Trim().TrimEnd('.');if(n.Length>100)n=n.Substring(0,100);if(n.Length==0)n="skill";return n;}
+ string SafeName(string n){n=n??"skill";foreach(char c in Path.GetInvalidFileNameChars())n=n.Replace(c,'_');n=Regex.Replace(n,@"[\u202A-\u202E\u2066-\u2069]","");n=n.Trim().TrimEnd('.');if(n.Length>100)n=n.Substring(0,100).TrimEnd(' ','.');if(n.Length==0)n="skill";return n;}
  public bool ValidWeb(string url){Uri u;return !String.IsNullOrWhiteSpace(url)&&url.Length<=4096&&!url.Any(Char.IsControl)&&Uri.TryCreate(url,UriKind.Absolute,out u)&&(u.Scheme==Uri.UriSchemeHttp||u.Scheme==Uri.UriSchemeHttps)&&!String.IsNullOrEmpty(u.Host)&&String.IsNullOrEmpty(u.UserInfo);}
  public void OpenCloud(string url){if(!ValidWeb(url)){MessageBox.Show(this,"链接无效。");return;}try{var u=new Uri(url);if(MessageBox.Show(this,"即将打开外部网站：\r\n"+u.DnsSafeHost+"\r\n请确认这是你信任的网站。","外部链接",MessageBoxButtons.OKCancel)==DialogResult.OK)Process.Start(new ProcessStartInfo(u.AbsoluteUri){UseShellExecute=true});}catch(Exception e){MessageBox.Show(this,e.Message);}}
  public string NextVersion(string value){var m=Regex.Match(value??"","^(v?)([0-9]+)(?:\\.([0-9]+))?(?:\\.([0-9]+))?$",RegexOptions.IgnoreCase);if(!m.Success)return "v1.1";int n;if(m.Groups[4].Success&&Int32.TryParse(m.Groups[4].Value,out n)&&n<999999)return "v"+m.Groups[2].Value+"."+m.Groups[3].Value+"."+(n+1);if(m.Groups[3].Success&&Int32.TryParse(m.Groups[3].Value,out n)&&n<999999)return "v"+m.Groups[2].Value+"."+(n+1);return "v"+m.Groups[2].Value+".1";}
@@ -500,12 +595,13 @@ namespace RocketSkillDesk {
  bool IsSafeArchiveAsset(string path){return IsImage(path)||IsText(path)||new[]{".pdf",".docx",".xlsx",".pptx"}.Contains(Path.GetExtension(path).ToLowerInvariant());}
  public Skill NewImported(string file,string catId){return new Skill{id=NewId(),category=catId,name=Path.GetFileNameWithoutExtension(file),version="v1.0",content="",notes="",tags="",cloud="",created=Now(),updated=Now(),images=new List<Asset>(),files=new List<Asset>(),history=new List<Revision>()};}
  public List<Asset> ReadPackage(Skill target,string file,bool replaceText){
-  var created=new List<Asset>();var imgs=new List<Asset>();var attachments=new List<Asset>();var snippets=new List<KeyValuePair<string,string>>();
+  var created=new List<Asset>();var imgs=new List<Asset>();var attachments=new List<Asset>();var snippets=new List<Asset>();long snippetLimit=3L*1024*1024;
   try{
    using(var source=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+   bool isZip=Path.GetExtension(file).Equals(".zip",StringComparison.OrdinalIgnoreCase);if(isZip){if(source.Length>SecureFiles.MaxAsset)throw new IOException("ZIP 文件超过 2GB。");ZipPreflight.Validate(source);}
    Asset original=AddAssetStream(file,source);created.Add(original);source.Position=0;
-   if(Path.GetExtension(file).Equals(".zip",StringComparison.OrdinalIgnoreCase)){
-    attachments.Add(original);
+   if(isZip){
+    attachments.Add(original);snippetLimit=512*1024;
     using(var zip=new ZipArchive(source,ZipArchiveMode.Read,true)){
      if(zip.Entries.Count>SecureFiles.MaxEntries)throw new IOException("压缩包条目过多。");long total=0;int skipped=0,accepted=0;
      foreach(var en in zip.Entries){
@@ -515,18 +611,20 @@ namespace RocketSkillDesk {
       var asset=new Asset{name=en.FullName.Replace('\\','/'),path=NewId()+ext};string dest=AssetPath(asset);created.Add(asset);
       using(var input=en.Open())WriteProtected(dest,AssetContext(dest),output=>SecureFiles.CopyBounded(input,output,25L*1024*1024,en.Length));
       if(IsImage(en.Name))imgs.Add(asset);else attachments.Add(asset);
-      if(IsText(en.Name)&&en.Length<=512*1024)snippets.Add(new KeyValuePair<string,string>(asset.name,ReadProtectedText(dest,AssetContext(dest),512*1024)));
+      if(IsText(en.Name)&&en.Length<=snippetLimit)snippets.Add(asset);
      }
      target.notes=(target.notes??"").Trim()+"\r\nZIP 导入："+Path.GetFileName(file)+"，识别 "+imgs.Count+" 张图、"+snippets.Count+" 个文本，跳过 "+skipped+" 个目录或不支持/超限条目。";
     }
-   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&source.Length<=3L*1024*1024)snippets.Add(new KeyValuePair<string,string>(Path.GetFileName(file),ReadProtectedText(AssetPath(original),AssetContext(original.path),3L*1024*1024)));}
+   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&source.Length<=3L*1024*1024)snippets.Add(original);}
    }
    if(snippets.Count>0){
-    var ordered=snippets.OrderBy(k=>Path.GetFileName(k.Key).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase)?0:Path.GetFileName(k.Key).Equals("README.md",StringComparison.OrdinalIgnoreCase)?1:2).ThenBy(k=>k.Key).ToList();
-    var primary=ordered.FirstOrDefault(k=>Path.GetFileName(k.Key).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase));var texts=primary.Value!=null?new List<KeyValuePair<string,string>>{primary}:ordered.Where(k=>Path.GetFileName(k.Key)!="版本信息.json").ToList();var b=new StringBuilder();foreach(var kv in texts){if(b.Length+kv.Value.Length>3000000)break;if(texts.Count>1)b.Append("\r\n===== "+kv.Key+" =====\r\n");b.Append(kv.Value);b.Append("\r\n");}
+    Func<Asset,string> readSnippet=a=>ReadProtectedText(AssetPath(a),AssetContext(a.path),snippetLimit);
+    var ordered=snippets.OrderBy(a=>Path.GetFileName(a.name).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase)?0:Path.GetFileName(a.name).Equals("README.md",StringComparison.OrdinalIgnoreCase)?1:2).ThenBy(a=>a.name).ToList();
+    var primary=ordered.FirstOrDefault(a=>Path.GetFileName(a.name).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase));var texts=primary!=null?new List<Asset>{primary}:ordered.Where(a=>Path.GetFileName(a.name)!="版本信息.json").ToList();
+    var b=new StringBuilder();string firstText=readSnippet(ordered[0]);foreach(var a in texts){string value=Object.ReferenceEquals(a,ordered[0])?firstText:readSnippet(a);if(b.Length+value.Length>3000000)break;if(texts.Count>1)b.Append("\r\n===== "+a.name+" =====\r\n");b.Append(value);b.Append("\r\n");}
     string text=b.ToString().Trim();if(text.Length>0)target.content=replaceText?text:((target.content??"").Trim()+"\r\n"+text).Trim();
-    var versionManifest=snippets.FirstOrDefault(k=>Path.GetFileName(k.Key)=="版本信息.json");if(versionManifest.Value!=null){try{var meta=json.DeserializeObject(versionManifest.Value) as Dictionary<string,object>;if(meta!=null){if(meta.ContainsKey("version"))target.version=Convert.ToString(meta["version"]);if(meta.ContainsKey("quality")&&new[]{"待测试","已验证","待优化"}.Contains(Convert.ToString(meta["quality"])))target.quality=Convert.ToString(meta["quality"]);int score;if(meta.ContainsKey("rating")&&Int32.TryParse(Convert.ToString(meta["rating"]),out score)&&score>=0&&score<=10)target.rating=score;if(String.IsNullOrEmpty(target.cloud)&&meta.ContainsKey("cloud")&&ValidWeb(Convert.ToString(meta["cloud"])))target.cloud=Convert.ToString(meta["cloud"]);}}catch{}}
-    var match=Regex.Match(ordered[0].Value,@"(?im)^version\s*:\s*[""']?(v?[0-9][0-9.a-zA-Z-]*)");if(match.Success)target.version=match.Groups[1].Value;
+    var versionManifest=snippets.FirstOrDefault(a=>Path.GetFileName(a.name)=="版本信息.json");if(versionManifest!=null){try{var meta=json.DeserializeObject(Object.ReferenceEquals(versionManifest,ordered[0])?firstText:readSnippet(versionManifest)) as Dictionary<string,object>;if(meta!=null){if(meta.ContainsKey("version"))target.version=Convert.ToString(meta["version"]);if(meta.ContainsKey("quality")&&new[]{"待测试","已验证","待优化"}.Contains(Convert.ToString(meta["quality"])))target.quality=Convert.ToString(meta["quality"]);int score;if(meta.ContainsKey("rating")&&Int32.TryParse(Convert.ToString(meta["rating"]),out score)&&score>=0&&score<=10)target.rating=score;if(String.IsNullOrEmpty(target.cloud)&&meta.ContainsKey("cloud")&&ValidWeb(Convert.ToString(meta["cloud"])))target.cloud=Convert.ToString(meta["cloud"]);}}catch{}}
+    var match=Regex.Match(firstText,@"(?im)^version\s*:\s*[""']?(v?[0-9][0-9.a-zA-Z-]*)");if(match.Success)target.version=match.Groups[1].Value;
    }
    target.images.AddRange(imgs);target.files.AddRange(attachments);target.updated=Now();return created;
   }catch{foreach(var a in created){try{File.Delete(AssetPath(a));}catch{}}throw;}
@@ -586,7 +684,7 @@ namespace RocketSkillDesk {
   using(var dlg=new FolderBrowserDialog{Description="选择导出选中技能包的目标文件夹",ShowNewFolderButton=true}){if(dlg.ShowDialog(this)!=DialogResult.OK)return;int ok=0;var errors=new List<string>();foreach(var x in skills){try{string dest=Path.Combine(dlg.SelectedPath,SafeName(x.name)+"_"+SafeName(x.version)+".zip");int i=2;while(File.Exists(dest))dest=Path.Combine(dlg.SelectedPath,SafeName(x.name)+"_"+SafeName(x.version)+"_"+(i++)+".zip");SecureFiles.ValidateExport(Root,dest);SecureFiles.AtomicWrite(dest,temp=>WriteRevisionZip(x,temp));ok++;}catch(Exception ex){errors.Add(x.name+"："+ex.Message);}}MessageBox.Show(this,"已导出 "+ok+" 个技能包，失败 "+errors.Count+" 个。"+(errors.Count>0?"\r\n"+String.Join("\r\n",errors.Take(5)):""));}
  }
  public bool IsImage(string p){return new[]{".png",".jpg",".jpeg",".gif",".bmp",".tif",".tiff",".webp"}.Contains(Path.GetExtension(p).ToLowerInvariant());}
- bool ConfirmPlainExport(){return Vault.Active==null||MessageBox.Show(this,"导出的文件将是明文，接收者不需要密码。确认导出？","明文导出提示",MessageBoxButtons.YesNo)==DialogResult.Yes;}
+ bool ConfirmPlainExport(){return Vault.Active==null||MessageBox.Show(this,"导出的文件将是明文，接收者不需要密码。确认导出？","明文导出提示",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}
  void SecurityMenu(){
   bool generate=false,lockNow=false;using(var f=new Form{Text="安全与加密发布",StartPosition=FormStartPosition.CenterParent,Size=new Size(560,300),BackColor=Theme.Paper,Font=Theme.Font(10)}){
    var p=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(18,12,12,8)};f.Controls.Add(p);
@@ -644,8 +742,9 @@ namespace RocketSkillDesk {
    try{
     if(Path.GetExtension(d.FileName).Equals(".json",StringComparison.OrdinalIgnoreCase)){ImportLegacy(d.FileName,created);committed=true;view="all";Render();MessageBox.Show(this,"旧版网页技能库已迁移到桌面版。");return;}
     LibraryData incoming;
-    if(new FileInfo(d.FileName).Length>SecureFiles.MaxRestore)throw new IOException("备份文件超过 20GB。");
-    using(var z=ZipFile.OpenRead(d.FileName)){
+    using(var source=new FileStream(d.FileName,FileMode.Open,FileAccess.Read,FileShare.Read)){
+    if(source.Length>SecureFiles.MaxRestore)throw new IOException("备份文件超过 20GB。");ZipPreflight.Validate(source);
+    using(var z=new ZipArchive(source,ZipArchiveMode.Read,true)){
      if(z.Entries.Count>SecureFiles.MaxEntries)throw new IOException("备份条目超过限制。");
      if(z.Entries.Any(e=>e.FullName.Replace('\\','/').EndsWith("/vault.json",StringComparison.OrdinalIgnoreCase)||e.FullName.Equals("vault.json",StringComparison.OrdinalIgnoreCase)))throw new IOException("这是加密完整备份。请将整个ZIP解压到新文件夹，双击 launch.cmd 并输入原密码；不会替换当前库。");
      var entries=new Dictionary<string,ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
@@ -658,7 +757,7 @@ namespace RocketSkillDesk {
       if(e.Length>SecureFiles.MaxAsset||total>SecureFiles.MaxRestore-e.Length)throw new IOException("备份解压容量超过安全限制。");total+=e.Length;}
      foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){var e=entries["assets/"+group.Key];var a=new Asset{name=group.First().name,path=NewId()+SecureFiles.AssetExtension(group.Key)};created.Add(a);string dest=AssetPath(a);using(var input=e.Open())WriteProtected(dest,AssetContext(dest),output=>SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,e.Length));map[group.Key]=a.path;}
      foreach(var a in all)a.path=map[a.path];
-    }
+    }}
     Data=incoming;RenameLegacyDesignCategory(Data);EnsureStoryboard(Data);if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}OrderCategories(Data);if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
    }catch(Exception ex){if(committed){MessageBox.Show(this,"数据已恢复并保存，但界面刷新失败，请重新启动："+ex.Message);return;}Data=before;foreach(var a in created){try{File.Delete(AssetPath(a));}catch{}}Render();MessageBox.Show(this,"恢复失败；原技能库未被替换："+ex.Message);}
   }
@@ -673,7 +772,7 @@ namespace RocketSkillDesk {
  static object[] Arr(object o){var a=o as object[];return a??new object[0];}
  static string Str(Dictionary<string,object> d,string key){return d.ContainsKey(key)?Convert.ToString(d[key]):"";}
  void ReadLegacyRevision(Revision r,Dictionary<string,object> x,List<Asset> created){r.name=Str(x,"name");r.category=Str(x,"category");r.version=Str(x,"version");r.content=Str(x,"content");r.notes=Str(x,"notes");r.tags=Str(x,"tags");r.quality=Str(x,"quality");r.cloud=Str(x,"cloud");r.updated=Now();r.cover=x.ContainsKey("cover")?Convert.ToInt32(x["cover"]):0;r.images=LegacyAssets(x,"images",created);r.files=LegacyAssets(x,"files",created);}
- List<Asset> LegacyAssets(Dictionary<string,object> d,string key,List<Asset> created){var list=new List<Asset>();if(!d.ContainsKey(key))return list;foreach(var v in Arr(d[key])){var a=(Dictionary<string,object>)v;string raw=Str(a,"data"),name=Str(a,"name");int i=raw.IndexOf(',');if(i<0||!raw.Substring(0,i).EndsWith(";base64"))continue;if(raw.Length>36L*1024*1024)throw new IOException("旧版单个附件超过 25MB。");var ext=SecureFiles.AssetExtension(name);string file=NewId()+ext;byte[] bytes=Convert.FromBase64String(raw.Substring(i+1));if(bytes.LongLength>25L*1024*1024)throw new IOException("旧版附件超过安全限制。");var asset=new Asset{name=Path.GetFileName(name),path=file};created.Add(asset);string dest=AssetPath(asset);WriteProtected(dest,AssetContext(dest),fs=>fs.Write(bytes,0,bytes.Length));Array.Clear(bytes,0,bytes.Length);list.Add(asset);}return list;}
+ List<Asset> LegacyAssets(Dictionary<string,object> d,string key,List<Asset> created){var list=new List<Asset>();if(!d.ContainsKey(key))return list;foreach(var v in Arr(d[key])){var a=(Dictionary<string,object>)v;string raw=Str(a,"data"),name=Str(a,"name");int i=raw.IndexOf(',');if(i<0||!raw.Substring(0,i).EndsWith(";base64"))continue;if(raw.Length>36L*1024*1024)throw new IOException("旧版单个附件超过 25MB。");var ext=SecureFiles.AssetExtension(name);string file=NewId()+ext;byte[] bytes=Convert.FromBase64String(raw.Substring(i+1));if(bytes.LongLength>25L*1024*1024){Array.Clear(bytes,0,bytes.Length);throw new IOException("旧版附件超过安全限制。");}var asset=new Asset{name=Path.GetFileName(name),path=file};created.Add(asset);string dest=AssetPath(asset);try{WriteProtected(dest,AssetContext(dest),fs=>fs.Write(bytes,0,bytes.Length));}finally{Array.Clear(bytes,0,bytes.Length);}list.Add(asset);}return list;}
  }
  class Editor:Form{
   Desk desk; Skill s; TextBox name,version,tags,content,notes,cloud;ComboBox category,quality;NumericUpDown rating;FlowLayoutPanel images,files;List<Asset> added=new List<Asset>();bool committed=false;
@@ -703,7 +802,7 @@ namespace RocketSkillDesk {
   void ReloadAssets(){
    Clear(images);Clear(files);
    if(s.images.Count==0)images.Controls.Add(Theme.Label("尚未添加效果图",10,false,Theme.Muted));
-   for(int i=0;i<s.images.Count;i++){int idx=i;var a=s.images[i];var tile=new Panel{Size=new Size(164,150),Margin=new Padding(3,0,8,0),BackColor=Theme.Pale};var p=new PictureBox{Size=new Size(164,111),Location=new Point(0,0),SizeMode=PictureBoxSizeMode.Zoom,Image=desk.GetImage(a),Cursor=Cursors.Hand};p.Click+=(o,e)=>desk.Preview(a);tile.Controls.Add(p);var cover=Theme.Button(idx==s.cover?"✓ 封面":"设封面",(o,e)=>{s.cover=idx;ReloadAssets();});cover.AutoSize=false;cover.Size=new Size(83,30);cover.Location=new Point(3,116);tile.Controls.Add(cover);var rm=Theme.Button("移除",(o,e)=>{s.images.RemoveAt(idx);if(s.cover>idx)s.cover--;s.cover=Math.Max(0,Math.Min(s.cover,s.images.Count-1));ReloadAssets();});rm.AutoSize=false;rm.Size=new Size(70,30);rm.Location=new Point(90,116);tile.Controls.Add(rm);images.Controls.Add(tile);}
+   for(int i=0;i<s.images.Count;i++){int idx=i;var a=s.images[i];var tile=new Panel{Size=new Size(164,150),Margin=new Padding(3,0,8,0),BackColor=Theme.Pale};var p=new PictureBox{Size=new Size(164,111),Location=new Point(0,0),SizeMode=PictureBoxSizeMode.Zoom,Image=desk.Thumbnail(a,164,111),Cursor=Cursors.Hand};p.Click+=(o,e)=>desk.Preview(a);tile.Controls.Add(p);var cover=Theme.Button(idx==s.cover?"✓ 封面":"设封面",(o,e)=>{s.cover=idx;ReloadAssets();});cover.AutoSize=false;cover.Size=new Size(83,30);cover.Location=new Point(3,116);tile.Controls.Add(cover);var rm=Theme.Button("移除",(o,e)=>{s.images.RemoveAt(idx);if(s.cover>idx)s.cover--;s.cover=Math.Max(0,Math.Min(s.cover,s.images.Count-1));ReloadAssets();});rm.AutoSize=false;rm.Size=new Size(70,30);rm.Location=new Point(90,116);tile.Controls.Add(rm);images.Controls.Add(tile);}
    if(s.files.Count==0)files.Controls.Add(Theme.Label("尚未添加附件",10,false,Theme.Muted));
    foreach(var a in s.files.ToList()){var row=new FlowLayoutPanel{AutoSize=true,WrapContents=false,BackColor=Color.White};var l=Theme.Label(a.name,10,false);l.AutoSize=false;l.Width=440;l.Height=34;row.Controls.Add(l);row.Controls.Add(Theme.Button("另存",(o,e)=>desk.DownloadAsset(a)));row.Controls.Add(Theme.Button("移除",(o,e)=>{s.files.Remove(a);ReloadAssets();}));files.Controls.Add(row);}
   }

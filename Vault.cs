@@ -64,7 +64,7 @@ namespace RocketSkillDesk {
   public void Open(Stream source,Stream output,string context,long max){
    if(!source.CanSeek)throw new IOException("加密数据必须可随机读取。");
    long start=source.Position,len=source.Length-start,body=len-Overhead;
-   if(body<16||body%16!=0||body>max+16)throw new IOException("加密文件长度无效。");
+   if(max<0||body<16||body%16!=0||body-16>max)throw new IOException("加密文件长度无效。");
    byte[] magic=ReadExact(source,4),iv=ReadExact(source,16);
    if(!Equal(magic,Magic))throw new IOException("文件不是有效的加密数据。");
    byte[] enc=Subkey(key,"aes"),mac=Subkey(key,"hmac"),ad=Associated(context),buf=new byte[81920];
@@ -101,10 +101,10 @@ namespace RocketSkillDesk {
   }
   public static Vault Create(string password,out string recovery){
    if(password==null||password.Length<12||password.Length>1024)throw new ArgumentException("密码至少12位，建议使用长而唯一的密码。");
-   byte[] salt=Random(24),r=Random(32),derived=Kdf(password,salt);
+   byte[] salt=Random(24),derived=Kdf(password,salt),r=null;
    var h=new Header{version=1,rounds=Rounds,salt=Convert.ToBase64String(salt)};var instance=new Vault(Random(32),h);
-   try{recovery=Convert.ToBase64String(r);h.passwordWrap=instance.Wrap(derived,"password-key");h.recoveryWrap=instance.Wrap(r,"recovery-key");return instance;}
-   catch{instance.Dispose();throw;}finally{Array.Clear(derived,0,derived.Length);Array.Clear(r,0,r.Length);}
+   try{r=Random(32);recovery=Convert.ToBase64String(r);h.passwordWrap=instance.Wrap(derived,"password-key");h.recoveryWrap=instance.Wrap(r,"recovery-key");return instance;}
+   catch{instance.Dispose();throw;}finally{Array.Clear(derived,0,derived.Length);if(r!=null)Array.Clear(r,0,r.Length);}
   }
   internal static void ValidateHeader(Header h){
    if(h==null||h.version!=1||h.rounds!=Rounds)throw new CryptographicException("加密库格式无效。");

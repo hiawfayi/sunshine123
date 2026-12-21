@@ -1,13 +1,46 @@
 ﻿using System;
 using System.IO;
 using System.Text;
+using System.IO.Compression;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Collections.Generic;
 namespace RocketSkillDesk {
  static class SecurityTests {
   static void Check(bool c,string name){if(!c)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);}
   static void Reject(Action a,string name){bool rejected=false;try{a();}catch(IOException){rejected=true;}Check(rejected,name);}
+  static void ArchiveTests(){
+   byte[] normal;using(var m=new MemoryStream()){using(var z=new ZipArchive(m,ZipArchiveMode.Create,true)){using(var entry=z.CreateEntry("SKILL.md").Open())entry.WriteByte(65);}normal=m.ToArray();}
+   using(var m=new MemoryStream(normal)){ZipPreflight.Validate(m);Check(m.Position==0,"valid ZIP preflight resets stream");using(var z=new ZipArchive(m,ZipArchiveMode.Read,true))Check(z.Entries.Count==1,"valid ZIP remains readable");}
+   var forged=(byte[])normal.Clone();int end=forged.Length-22;forged[end+8]=0;forged[end+10]=0;using(var m=new MemoryStream(forged))Reject(()=>ZipPreflight.Validate(m),"reject falsely declared ZIP entry count");
+   forged=(byte[])normal.Clone();forged[end+4]=1;using(var m=new MemoryStream(forged))Reject(()=>ZipPreflight.Validate(m),"reject multi-volume ZIP");
+   using(var m=new MemoryStream(normal,0,normal.Length-1))Reject(()=>ZipPreflight.Validate(m),"reject truncated ZIP tail");
+   // Tiny valid ZIP64 central directory, with standard ZIP64 EOCD and locator.
+   using(var m=new MemoryStream()){
+    m.Write(normal,0,end);
+    using(var w=new BinaryWriter(m,Encoding.UTF8,true)){
+     w.Write(0x06064b50U);w.Write(44UL);w.Write((ushort)45);w.Write((ushort)45);w.Write(0U);w.Write(0U);w.Write(1UL);w.Write(1UL);w.Write((ulong)BitConverter.ToUInt32(normal,end+12));w.Write((ulong)BitConverter.ToUInt32(normal,end+16));
+     w.Write(0x07064b50U);w.Write(0U);w.Write((ulong)end);w.Write(1U);
+     w.Write(0x06054b50U);w.Write((ushort)0);w.Write((ushort)0);w.Write(UInt16.MaxValue);w.Write(UInt16.MaxValue);w.Write(UInt32.MaxValue);w.Write(UInt32.MaxValue);w.Write((ushort)0);
+    }
+    m.Position=0;ZipPreflight.Validate(m);Check(m.Position==0,"valid ZIP64 directory");
+   }
+  }
+  static void ImageTests(){
+   using(var bmp=new Bitmap(16,20)){
+    foreach(var pair in new[]{new KeyValuePair<ImageFormat,string>(ImageFormat.Png,".png"),new KeyValuePair<ImageFormat,string>(ImageFormat.Jpeg,".jpg"),new KeyValuePair<ImageFormat,string>(ImageFormat.Gif,".gif"),new KeyValuePair<ImageFormat,string>(ImageFormat.Bmp,".bmp"),new KeyValuePair<ImageFormat,string>(ImageFormat.Tiff,".tiff")}){
+     using(var m=new MemoryStream()){bmp.Save(m,pair.Key);m.Position=0;Check(ImagePreflight.IsSupported(m,pair.Value),"valid image "+pair.Value);Check(!ImagePreflight.IsSupported(m,".webp"),"reject mismatched image "+pair.Value);}
+    }
+   }
+   byte[] jpg={255,216,255,192,0,11,8,255,255,255,255,1,1,17,0,255,217};
+   using(var m=new MemoryStream(jpg))Check(!ImagePreflight.IsSupported(m,".jpg"),"reject oversized JPEG");
+   byte[] webp={82,73,70,70,22,0,0,0,87,69,66,80,86,80,56,88,10,0,0,0,0,0,0,0,255,255,0,255,255,0};
+   using(var m=new MemoryStream(webp)){Check(!ImagePreflight.IsSupported(m,".webp"),"reject oversized WebP");webp[24]=15;webp[25]=0;webp[27]=19;webp[28]=0;Check(ImagePreflight.IsSupported(m,".webp"),"valid WebP canvas header");}
+  }
   [STAThread] public static int Main(){
    string root=Path.Combine(Path.GetTempPath(),"rocket-selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    try{
+    ArchiveTests();ImageTests();
     var data=new LibraryData{categories=new System.Collections.Generic.List<Category>{new Category{id="format",name="形式化技能",mark="形"},new Category{id="custom",name="自定义分类",mark="自"}},skills=new System.Collections.Generic.List<Skill>{new Skill{id="test",category="format",history=new System.Collections.Generic.List<Revision>{new Revision{category="format"}}}}};
     Check(Desk.RenameLegacyDesignCategory(data),"rename legacy design category");
     Check(data.categories[0].name=="设计类技能"&&data.categories[0].id=="format"&&data.categories[0].mark=="设"&&data.categories[1].name=="自定义分类","preserve category identity and custom names");
@@ -67,6 +100,8 @@ namespace RocketSkillDesk {
     Reject(()=>SecureFiles.ReadText(file,1),"bounded text");
     Reject(()=>SecureFiles.ValidateExport(root,file),"reject export inside data");
     Check(!SecureFiles.IsInside(root,root+"-other\\x"),"directory prefix boundary");
+    Reject(()=>SecureFiles.ValidateExport(root,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"launch.cmd")),"reject program overwrite");
+    SecureFiles.ValidateExport(root,Path.Combine(Path.GetDirectoryName(root),Guid.NewGuid().ToString("N")+".zip"));Check(true,"allow ordinary export outside data");
     Check(SecureFiles.SafeExportSyntax(@"C:\temp\normal.zip"),"normal export path");
     foreach(var bad in new[]{@"C:\temp\a.zip:stream",@"C:\temp\CON.txt",@"C:\temp\a. ",@"C:\temp\..\a.zip",@"\\?\C:\temp\a.zip"})Check(!SecureFiles.SafeExportSyntax(bad),"reject path alias/device "+bad);
     Check(Desk.SafeArchiveName("folder/SKILL.md"),"valid archive path");
