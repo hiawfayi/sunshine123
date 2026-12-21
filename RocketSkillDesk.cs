@@ -165,7 +165,7 @@ namespace RocketSkillDesk {
    if(U16(b,2,le)!=42)return false;long next=U32(b,4,le);var seen=new HashSet<long>();int pages=0,totalEntries=0;
    while(next!=0){
     if(next<8||!seen.Add(next)||++pages>256||!ReadAt(s,next,b,2))return false;int entries=U16(b,0,le);if(entries<1||entries>4096||(totalEntries+=entries)>32768||next>s.Length-6L-12L*entries)return false;
-    long w=0,h=0;for(int i=0;i<entries;i++){if(!ReadAt(s,next+2L+12L*i,b,12))return false;int tag=U16(b,0,le);if(tag!=256&&tag!=257)continue;int type=U16(b,2,le);if(U32(b,4,le)!=1||(type!=3&&type!=4))return false;long dim=type==3?U16(b,8,le):U32(b,8,le);if(tag==256){if(w!=0)return false;w=dim;}else{if(h!=0)return false;h=dim;}}
+    long w=0,h=0;for(int i=0;i<entries;i++){if(!ReadAt(s,next+2L+12L*i,b,12))return false;int tag=U16(b,0,le);if(tag!=256&&tag!=257)continue;int type=U16(b,2,le);if(U32(b,4,le)!=1||(type!=3&&type!=4))return false;long dim=type==3?(long)U16(b,8,le):U32(b,8,le);if(tag==256){if(w!=0)return false;w=dim;}else{if(h!=0)return false;h=dim;}}
     if(!Dimensions(w,h)||!ReadAt(s,next+2L+12L*entries,b,4))return false;next=U32(b,0,le);
    }return pages>0;
   }
