@@ -174,6 +174,39 @@ namespace RocketSkillDesk {
   }
  }
  }
+ // Keep one menu for the form lifetime. Never dispose a drop-down in its
+ // Closed event or rebuild its source card during WinForms item dispatch.
+ internal sealed class SkillActionsMenu : ContextMenuStrip {
+  readonly Control owner;
+  readonly ToolStripItem pinItem;
+  Skill target;
+  internal SkillActionsMenu(Control owner,Action<Skill> pin,Action<Skill> edit,Action<Skill> export,Action<Skill> detail){
+   this.owner=owner;
+   pinItem=AddAction("置顶常用",pin);
+   AddAction("编辑 / 更新技能",edit);
+   AddAction("下载技能包 ZIP",export);
+   AddAction("查看详情 / 历史",detail);
+  }
+  ToolStripItem AddAction(string text,Action<Skill> action){
+   return Items.Add(text,null,(o,e)=>{
+    // Capture the selected skill now, not when the queued callback runs.
+    var selected=target;
+    if(selected==null||owner.IsDisposed||owner.Disposing||!owner.IsHandleCreated)return;
+    owner.BeginInvoke((MethodInvoker)delegate{
+     if(!owner.IsDisposed&&!owner.Disposing)action(selected);
+    });
+   });
+  }
+  internal void SetTarget(Skill skill){
+   target=skill;
+   pinItem.Text=skill.pinned?"取消置顶":"置顶常用";
+  }
+  internal void ShowFor(Control anchor,Skill skill){
+   SetTarget(skill);
+   // Screen coordinates avoid retaining the transient card button as SourceControl.
+   Show(anchor.PointToScreen(new Point(0,anchor.Height)));
+  }
+ }
  class Desk : Form {
  public readonly string Root, DataPath, AssetsPath;
  public LibraryData Data;
@@ -185,7 +218,7 @@ namespace RocketSkillDesk {
  FlowLayoutPanel nav, cards, categoryCards;
  Label title, subtitle, status, count;
  Panel categoryPanel, contentPanel;
- bool rendering=false; UpdateController updates;
+ bool rendering=false; UpdateController updates; SkillActionsMenu skillActionsMenu;
  public Desk(){
   Text="火箭技能台  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
   StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1450,900); AutoScaleMode=AutoScaleMode.Dpi;
@@ -316,7 +349,7 @@ namespace RocketSkillDesk {
   var pager=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=false};pagePrev=Theme.Button("上一页",(o,e)=>{page=Math.Max(0,page-1);cardScroll.AutoScrollPosition=new Point(0,0);RenderCards();});pageNext=Theme.Button("下一页",(o,e)=>{page++;cardScroll.AutoScrollPosition=new Point(0,0);RenderCards();});pageLabel=Theme.Label("第 1 页",10,false,Theme.Muted);pager.Controls.Add(pagePrev);pager.Controls.Add(pageLabel);pager.Controls.Add(pageNext);layout.Controls.Add(pager,0,3);
   scroll.Controls.Add(layout);AllowDrop=true;cards.AllowDrop=true;scroll.AllowDrop=true;foreach(Control target in new Control[]{this,cards,scroll}){target.DragEnter+=(o,e)=>{if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;};target.DragDrop+=(o,e)=>{var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null)PreviewImport(ExpandPaths(paths));};}
   KeyPreview=true;KeyDown+=(o,e)=>{if(e.Control&&e.KeyCode==Keys.F){search.Focus();search.SelectAll();e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.I){ImportSkills();e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.N){EditSkill(null);e.SuppressKeyPress=true;}};
-  refreshTimer=new System.Windows.Forms.Timer{Interval=160};refreshTimer.Tick+=(o,e)=>{refreshTimer.Stop();RenderCards();};scroll.Resize+=(o,e)=>{if(refreshTimer!=null){refreshTimer.Stop();refreshTimer.Start();}};FormClosed+=(o,e)=>{refreshTimer.Stop();refreshTimer.Dispose();refreshTimer=null;hints.Dispose();};
+  refreshTimer=new System.Windows.Forms.Timer{Interval=160};refreshTimer.Tick+=(o,e)=>{refreshTimer.Stop();RenderCards();};scroll.Resize+=(o,e)=>{if(refreshTimer!=null){refreshTimer.Stop();refreshTimer.Start();}};FormClosed+=(o,e)=>{refreshTimer.Stop();refreshTimer.Dispose();refreshTimer=null;if(skillActionsMenu!=null){skillActionsMenu.Dispose();skillActionsMenu=null;}hints.Dispose();};
   var foot=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(238,241,232)};var ft=Theme.Label("  本地离线 · 拖入文件导入 · Ctrl+F 搜索 · Ctrl+I 导入 · Ctrl+N 新建",9,false,Theme.Muted);ft.Location=new Point(14,3);foot.Controls.Add(ft);main.Controls.Add(foot,0,4);
  }
  void ClearControls(Control container){while(container.Controls.Count>0){var c=container.Controls[0];container.Controls.RemoveAt(0);DisposeImages(c);c.Dispose();}}
@@ -382,10 +415,18 @@ namespace RocketSkillDesk {
   }finally{cards.ResumeLayout();}
  }
  Button SmallButton(string text,int x,int y,int w,EventHandler action,bool primary=false){var b=Theme.Button(text,action,primary);b.AutoSize=false;b.Padding=new Padding(0);b.Margin=new Padding(0);b.Size=new Size(w,30);b.Location=new Point(x,y);return b;}
+ void TogglePin(Skill s){
+  if(!Data.skills.Contains(s))return;
+  s.pinned=!s.pinned;
+  if(!Save())s.pinned=!s.pinned;
+  Render();
+ }
  void SkillMenu(Control anchor,Skill s){
-  var menu=new ContextMenuStrip();menu.Items.Add(s.pinned?"取消置顶":"置顶常用",null,(o,e)=>{s.pinned=!s.pinned;if(!Save())s.pinned=!s.pinned;Render();});
-  menu.Items.Add("编辑 / 更新技能",null,(o,e)=>EditSkill(s));menu.Items.Add("下载技能包 ZIP",null,(o,e)=>ExportRevision(s));menu.Items.Add("查看详情 / 历史",null,(o,e)=>Detail(s));
-  menu.Closed+=(o,e)=>menu.Dispose();menu.Show(anchor,new Point(0,anchor.Height));
+  if(skillActionsMenu==null)skillActionsMenu=new SkillActionsMenu(this,TogglePin,
+   selected=>{if(Data.skills.Contains(selected))EditSkill(selected);},
+   selected=>{if(Data.skills.Contains(selected))ExportRevision(selected);},
+   selected=>{if(Data.skills.Contains(selected))Detail(selected);});
+  skillActionsMenu.ShowFor(anchor,s);
  }
  Control MakeCard(Skill s,int w,int mode){
   var c=Cat(s.category);Color tone=Theme.CategoryColor(c);bool big=mode==1&&s.images.Count>0,list=mode==2;
