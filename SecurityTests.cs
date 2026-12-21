@@ -15,6 +15,11 @@ namespace RocketSkillDesk {
     Check(Desk.EnsureStoryboard(data)&&data.categories[2].name=="分镜技能"&&data.categories[2].id=="storyboard"&&!Desk.EnsureStoryboard(data),"create storyboard category once");
     var reel=new Category{id="reel",name="Reel 技能"};var speech=new Category{id="speech",name="口播技能"};var animation=new Category{id="animation",name="动画技能"};var storyboard=new Category{id="storyboard",name="分镜技能"};var extra=new Category{id="extra",name="自定义"};var ordered=new LibraryData{categories=new System.Collections.Generic.List<Category>{reel,speech,animation,extra,storyboard}};
     Check(Desk.OrderCategories(ordered)&&ordered.categories[0]==speech&&ordered.categories[1]==reel&&ordered.categories[2]==animation&&ordered.categories[3]==storyboard&&ordered.categories[4]==extra&&!Desk.OrderCategories(ordered),"category ordering is stable and idempotent");
+    Check(Desk.PrefixOf("wy-天使")=="WY"&&Desk.PrefixOf("IG各类技能总包")=="IG"&&Desk.PrefixOf("美国生活")=="无前缀","prefix filter");
+    var tagged=new Skill{name="ZQ-英国舞台",tags="自定义标签, 摄影"};
+    Check(Desk.MatchesTopic(tagged,"教会舞台")&&Desk.MatchesTopic(tagged,"自定义标签")&&!Desk.MatchesTopic(tagged,"灾难场景"),"topic and custom tags");
+    Check(Desk.GridColumns(1080,0,0)==4&&Desk.GridColumns(1800,0,0)==5&&Desk.GridColumns(1800,0,6)==6&&Desk.GridColumns(600,1,6)==1&&Desk.GridColumns(1800,2,6)==1,"responsive columns");
+    var js=new System.Web.Script.Serialization.JavaScriptSerializer();var existing=js.Deserialize<Skill>("{\"name\":\"旧技能\"}");Check(!existing.pinned,"legacy index default pin");existing.pinned=true;Check(js.Deserialize<Skill>(js.Serialize(existing)).pinned,"pin persists");
     Check(ReleaseCheck.Compare("1.0.10","1.0.9")==1,"numeric version 1.0.10 > 1.0.9");
     Check(ReleaseCheck.Compare("v1.3.2","1.3.2.0")==0,"equal versions");
     Check(ReleaseCheck.Compare("2.0.0","10.0.0")==-1,"major version numeric");
@@ -38,6 +43,32 @@ namespace RocketSkillDesk {
     Reject(()=>SecureFiles.ReadText(file,1),"bounded text");
     Reject(()=>SecureFiles.ValidateExport(root,file),"reject export inside data");
     Check(!SecureFiles.IsInside(root,root+"-other\\x"),"directory prefix boundary");
+    Check(SecureFiles.SafeExportSyntax(@"C:\temp\normal.zip"),"normal export path");
+    foreach(var bad in new[]{@"C:\temp\a.zip:stream",@"C:\temp\CON.txt",@"C:\temp\a. ",@"C:\temp\..\a.zip",@"\\?\C:\temp\a.zip"})Check(!SecureFiles.SafeExportSyntax(bad),"reject path alias/device "+bad);
+    Check(Desk.SafeArchiveName("folder/SKILL.md"),"valid archive path");
+    foreach(var bad in new[]{"../SKILL.md","/SKILL.md","C:/SKILL.md","folder/../SKILL.md","folder//SKILL.md"})Check(!Desk.SafeArchiveName(bad),"reject malformed archive path "+bad);
+    bool malformed=false;try{Vault.ValidateHeader(new Vault.Header{version=1,rounds=600000,salt="bad"});}catch(System.Security.Cryptography.CryptographicException){malformed=true;}Check(malformed,"invalid vault header");
+    File.WriteAllBytes(Path.Combine(root,"skills.json"),Encoding.ASCII.GetBytes("RSV1"));Reject(()=>Vault.RequireHeaderIfEncrypted(root),"reject missing vault header");File.Delete(Path.Combine(root,"skills.json"));
+    byte[] raw={1,2,3};using(var wipe=new Vault.WipingMemoryStream(raw)){}Check(raw[0]==0&&raw[1]==0&&raw[2]==0,"wipe decrypted buffer");
+    byte[] png={137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,1,0,0,0,1,0,0};using(var image=new MemoryStream(png))Check(!ImagePreflight.IsSupported(image,".png"),"reject oversized PNG header");
+    // Vault integration test: standard library crypto, password/recovery wrapping,
+    // authentication before output, different IVs, tampering and path substitution.
+    string secret="test-only-password-"+Guid.NewGuid().ToString("N"),recovery;
+    using(var vault=Vault.Create(secret,out recovery)){
+     byte[] payload=Encoding.UTF8.GetBytes("测试技能"+new string('x',100000));byte[] encrypted,second;
+     using(var m=new MemoryStream()){vault.Seal(m,"index",o=>o.Write(payload,0,payload.Length));encrypted=m.ToArray();}
+     using(var m=new MemoryStream()){vault.Seal(m,"index",o=>o.Write(payload,0,payload.Length));second=m.ToArray();}
+     Check(Convert.ToBase64String(encrypted)!=Convert.ToBase64String(second),"random IV");
+     foreach(bool recover in new[]{false,true})using(var unlocked=Vault.Unlock(vault.Metadata,recover?recovery:secret,recover))using(var src=new MemoryStream(encrypted))using(var dst=new MemoryStream()){
+      unlocked.Open(src,dst,"index",payload.Length);Check(Convert.ToBase64String(dst.ToArray())==Convert.ToBase64String(payload),"unlock and decrypt "+recover);
+     }
+     bool bad=false;try{using(var unlocked=Vault.Unlock(vault.Metadata,"bad password",false)){} }catch(System.Security.Cryptography.CryptographicException){bad=true;}Check(bad,"reject wrong password");
+     foreach(bool wrongPath in new[]{false,true}){
+      byte[] damaged=(byte[])encrypted.Clone();if(!wrongPath)damaged[40]^=1;
+      using(var src=new MemoryStream(damaged))using(var dst=new MemoryStream()){bad=false;try{vault.Open(src,dst,wrongPath?"asset/other":"index",payload.Length);}catch(System.Security.Cryptography.CryptographicException){bad=true;}Check(bad&&dst.Length==0,"reject changed ciphertext/context before output");}
+     }
+     using(var m=new MemoryStream()){vault.Seal(m,"empty",o=>{});m.Position=0;using(var dst=new MemoryStream()){vault.Open(m,dst,"empty",0);Check(dst.Length==0,"empty encrypted file");}}
+    }
     Console.WriteLine("All security helper tests passed.");return 0;
    }catch(Exception ex){Console.Error.WriteLine(ex);return 1;}finally{try{Directory.Delete(root,true);}catch{}}
   }
