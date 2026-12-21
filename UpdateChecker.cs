@@ -15,7 +15,7 @@ namespace RocketSkillDesk {
  // One public GitHub API request per launch; optional manual checks (30-second result cache).
  // No authentication, automatic installation, or executable download.
  static class ReleaseCheck {
-  public const string CurrentVersion="1.3.5";
+  public const string CurrentVersion="1.3.6";
   public const int CacheSeconds=30;
   static readonly Regex RepoPattern=new Regex(@"\A([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})\z",RegexOptions.CultureInvariant);
   static readonly Regex VersionPattern=new Regex(@"\A[vV]?[0-9]{1,19}(?:\.[0-9]{1,19}){0,7}\z",RegexOptions.CultureInvariant);
@@ -65,29 +65,13 @@ namespace RocketSkillDesk {
   }
  }
  sealed class UpdateController {
-  readonly Form owner;readonly string config; public event Action<string> StatusChanged;
+  readonly Form owner; public event Action<string> StatusChanged;
   void SetStatus(string text){if(StatusChanged!=null)StatusChanged(text);}
-  string repo="hiawfayi/sunshine123",latest,cachedRepo;bool busy,manualRequested,started,cacheFailed;
+  const string repo="hiawfayi/sunshine123";string latest,cachedRepo;bool busy,manualRequested,started,cacheFailed;
   DateTime lastCompleted=DateTime.MinValue;
-  public UpdateController(Form form,string root){owner=form;config=Path.Combine(root,"update-repo.txt");try{if(SecureFiles.ExistsNoLink(config))repo=ReleaseCheck.NormalizeRepo(SecureFiles.ReadText(config,1024));}catch{}}
-  public void Startup(){if(started)return;started=true;if(repo!=null)Check(false);}
-  public void Settings(){
-   if(busy){MessageBox.Show(owner,"正在检查更新，请稍后再设置仓库。");return;}
-   using(var f=new Form{Text="软件更新设置",Size=new Size(570,270),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,Font=Theme.Font(10),BackColor=Theme.Paper}){
-    var panel=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(18)};f.Controls.Add(panel);
-    var guidance=Theme.Label("填写你的公开 GitHub 仓库。可输入 用户名/仓库名 或完整仓库网址。留空关闭自动检查。",11,true);guidance.MaximumSize=new Size(510,0);panel.Controls.Add(guidance);
-    var tb=new TextBox{Text=repo??"",Width=510,MaxLength=200};panel.Controls.Add(tb);
-    panel.Controls.Add(Theme.Label("当前软件版本：v"+ReleaseCheck.CurrentVersion+"　仅查询 Releases，不上传技能。",10,false,Theme.Muted));
-    var ok=Theme.Button("保存设置",(o,e)=>{
-     string val=ReleaseCheck.NormalizeRepo(tb.Text);
-     if(!String.IsNullOrWhiteSpace(tb.Text)&&val==null){MessageBox.Show(f,"请输入有效的公开 GitHub 仓库地址。");return;}
-     try{SecureFiles.AtomicWrite(config,t=>SecureFiles.WriteTextNew(t,val??""));repo=val;cachedRepo=null;SetStatus("检查更新");f.DialogResult=DialogResult.OK;}catch(Exception){MessageBox.Show(f,"无法保存更新设置，请检查文件夹权限。");}
-    },true);panel.Controls.Add(ok);f.AcceptButton=ok;
-    f.ShowDialog(owner);
-   }
-  }
+  public UpdateController(Form form){owner=form;}
+  public void Startup(){if(started)return;started=true;Check(false);}
   public void Check(bool manual){
-   if(repo==null){if(manual){Settings();if(repo==null)return;}else return;}
    if(busy){if(manual)manualRequested=true;return;}
    if(String.Equals(repo,cachedRepo,StringComparison.OrdinalIgnoreCase)&&DateTime.UtcNow-lastCompleted<TimeSpan.FromSeconds(ReleaseCheck.CacheSeconds)){
     if(manual)ShowResult(true,cacheFailed,latest,repo);return;

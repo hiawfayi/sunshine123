@@ -6,6 +6,6 @@ Windows 离线技能工作台，保留技能分类、图片预览、附件及版
 
 下载 Releases 中与系统架构匹配的 ZIP；完整解压后双击 launch.cmd，首次使用本机 .NET Framework 编译器生成程序。升级前请备份并复制原来的“技能库数据”文件夹至新版程序目录。此版本没有全库加密，启动密码仅保护界面。
 
-软件名称为「火箭技能台」，GitHub 仓库名称为 sunshine123。默认软件更新地址为 hiawfayi/sunshine123。每次启动查询一次公开 Releases，不上传技能内容，不自动执行下载文件。
+软件名称为「火箭技能台」，GitHub 仓库名称为 sunshine123。固定软件更新地址为 hiawfayi/sunshine123。无需在界面中配置仓库；每次启动查询一次公开 Releases，不上传技能内容，不自动执行下载文件。
 
 源代码及 ZIP 已进行静态检查；Windows 原生编译及运行待验证。
