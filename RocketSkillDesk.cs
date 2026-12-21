@@ -132,10 +132,10 @@ namespace RocketSkillDesk {
   Text="火箭技能台  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
   StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1360,850); AutoScaleMode=AutoScaleMode.Dpi;
   Root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据"); DataPath=Path.Combine(Root,"skills.json"); AssetsPath=Path.Combine(Root,"assets"); Directory.CreateDirectory(AssetsPath);SecureFiles.CheckDirectory(Root);SecureFiles.CheckDirectory(AssetsPath);
-  updates=new UpdateController(this);Data=LoadData(); BuildUI(); if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;Save();} Render();Shown+=(o,e)=>updates.Startup();
+  updates=new UpdateController(this);Data=LoadData(); BuildUI(); bool migrated=RenameLegacyDesignCategory(Data);if(EnsureStoryboard(Data))migrated=true; if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;migrated=true;} if(migrated&&!Save())throw new IOException("无法保存分类迁移，请检查磁盘或权限。"); Render();Shown+=(o,e)=>updates.Startup();
  }
  LibraryData DefaultData(){return new LibraryData{categories=new List<Category>{
- new Category{id="reel",name="Reel 技能",color="#26705C",mark="R"},new Category{id="speech",name="口播技能",color="#A43C4F",mark="口"},new Category{id="format",name="形式化技能",color="#BA8948",mark="形"},new Category{id="animation",name="动画技能",color="#92724E",mark="动"},new Category{id="other",name="其他技能",color="#637D75",mark="技"},new Category{id="work",name="实用工作",color="#8B5963",mark="工"}},skills=new List<Skill>()};}
+ new Category{id="reel",name="Reel 技能",color="#26705C",mark="R"},new Category{id="speech",name="口播技能",color="#A43C4F",mark="口"},new Category{id="format",name="设计类技能",color="#BA8948",mark="设"},new Category{id="animation",name="动画技能",color="#92724E",mark="动"},new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"},new Category{id="other",name="其他技能",color="#637D75",mark="技"},new Category{id="work",name="实用工作",color="#8B5963",mark="工"}},skills=new List<Skill>()};}
  LibraryData LoadData(){
   if(!SecureFiles.ExistsNoLink(DataPath))return DefaultData();
   try{var d=json.Deserialize<LibraryData>(SecureFiles.ReadText(DataPath,SecureFiles.MaxIndex)); Validate(d); return d;}
@@ -148,6 +148,8 @@ namespace RocketSkillDesk {
   foreach(var s in d.skills){Normalize(s); if(s.history==null)s.history=new List<Revision>();foreach(var h in s.history){if(h==null)throw new IOException("历史版本无效。");Normalize(h);}} foreach(var a in AllAssets(d)){if(a==null||!SecureFiles.ValidAssetName(a.path))throw new IOException("存在非法附件文件名。");}
  }
  IEnumerable<Asset> AllAssets(LibraryData d){return d.skills.SelectMany(x=>new Revision[]{x}.Concat(x.history??new List<Revision>())).SelectMany(r=>r.images.Concat(r.files));}
+ internal static bool RenameLegacyDesignCategory(LibraryData d){bool changed=false;foreach(var c in d.categories){if(c.name=="形式化技能"){c.name="设计类技能";if(c.mark=="形")c.mark="设";changed=true;}}return changed;}
+ internal static bool EnsureStoryboard(LibraryData d){if(d.categories.Any(c=>c.id=="storyboard"||c.name=="分镜技能"))return false;d.categories.Add(new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"});return true;}
  void EnsureAnimation(LibraryData d){if(!d.categories.Any(c=>c.id=="animation"||c.name=="动画技能"))d.categories.Add(new Category{id="animation",name="动画技能",color="#92724E",mark="动"});}
  void Normalize(Revision s){if(String.IsNullOrEmpty(s.quality))s.quality="待测试";if(s.rating<0||s.rating>10)s.rating=0;if(s.images==null)s.images=new List<Asset>(); if(s.files==null)s.files=new List<Asset>(); if(s.version==null)s.version="v1.0";}
  public bool Save(){
@@ -193,17 +195,17 @@ namespace RocketSkillDesk {
   var bottom=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(0,6,0,0)};
   foreach(var pair in new[]{new[]{ "导出完整备份","backup"},new[]{"恢复备份 / 导入旧版","restore"},new[]{"打开本地数据目录","folder"},new[]{"启动密码设置","password"},new[]{"检查更新","update"}}){var b=Theme.Button(pair[0]);b.Width=225;b.Height=35;b.BackColor=Theme.Pine;b.ForeColor=Color.White;b.FlatAppearance.BorderSize=0;string act=pair[1];b.Click+=(o,e)=>{if(act=="backup")Backup();else if(act=="restore")Restore();else if(act=="password")PasswordGate.Settings(this,Root);else if(act=="update")updates.Check(true);else Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+Root+"\"");};if(act=="update")updates.StatusChanged+=text=>b.Text=text;bottom.Controls.Add(b);}
   status=Theme.Label("●  本地离线模式",9,false,Color.FromArgb(182,216,193));status.Margin=new Padding(8,10,0,0);bottom.Controls.Add(status);sb.Controls.Add(bottom,0,2);
-  var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,BackColor=Theme.Paper};main.RowStyles.Add(new RowStyle(SizeType.Absolute,52));main.RowStyles.Add(new RowStyle(SizeType.Absolute,66));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));main.RowStyles.Add(new RowStyle(SizeType.Absolute,30));root.Controls.Add(main,1,0);
+  var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,BackColor=Theme.Paper};main.RowStyles.Add(new RowStyle(SizeType.Absolute,68));main.RowStyles.Add(new RowStyle(SizeType.Absolute,72));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));main.RowStyles.Add(new RowStyle(SizeType.Absolute,30));root.Controls.Add(main,1,0);
   var holidayBar=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=Theme.PineDark,Margin=new Padding(0),Padding=new Padding(0)};
   holidayBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));holidayBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));holidayBar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
   var ribbon=new HolidayRibbon{Dock=DockStyle.Fill,Margin=new Padding(0)};string motionFile=Path.Combine(Root,"holiday-motion.txt");
   try{if(SecureFiles.ExistsNoLink(motionFile))ribbon.MotionEnabled=SecureFiles.ReadText(motionFile,32).Trim()!="off";}catch{}
   holidayBar.Controls.Add(ribbon,0,0);
-  var motionButton=Theme.Button(ribbon.MotionEnabled?"动效：开启":"动效：关闭");motionButton.AutoSize=false;motionButton.Dock=DockStyle.Fill;motionButton.Margin=new Padding(6,9,9,9);motionButton.Padding=new Padding(0);motionButton.BackColor=Theme.Pine;motionButton.ForeColor=Color.White;motionButton.FlatAppearance.BorderColor=Theme.Gold;
+  var motionButton=Theme.Button(ribbon.MotionEnabled?"动效：开启":"动效：关闭");motionButton.AutoSize=false;motionButton.Dock=DockStyle.Fill;motionButton.Margin=new Padding(6,15,9,15);motionButton.Padding=new Padding(0);motionButton.BackColor=Theme.Pine;motionButton.ForeColor=Color.White;motionButton.FlatAppearance.BorderColor=Theme.Gold;
   motionButton.AccessibleName="切换圣诞彩灯与飘雪动效";motionButton.Click+=(o,e)=>{ribbon.MotionEnabled=!ribbon.MotionEnabled;motionButton.Text=ribbon.MotionEnabled?"动效：开启":"动效：关闭";try{SecureFiles.AtomicWrite(motionFile,t=>SecureFiles.WriteTextNew(t,ribbon.MotionEnabled?"on":"off"));}catch{MessageBox.Show(this,"动效已切换，本次设置无法保存。");}};
   holidayBar.Controls.Add(motionButton,1,0);main.Controls.Add(holidayBar,0,0);
-  var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=Color.White,Padding=new Padding(22,10,18,10)};header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-  var hb=Theme.Label("技能工作台",12,true);hb.Anchor=AnchorStyles.Left;header.Controls.Add(hb,0,0);
+  var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=Color.FromArgb(253,252,248),Padding=new Padding(23,11,19,11),Margin=new Padding(0)};header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+  var hb=Theme.Label("技能工作台",15,true);hb.Anchor=AnchorStyles.Left;header.Controls.Add(hb,0,0);
   var topActions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Anchor=AnchorStyles.Right,FlowDirection=FlowDirection.LeftToRight};topActions.Controls.Add(Theme.Button("批量导入技能包",(o,e)=>ImportSkills(),true));topActions.Controls.Add(Theme.Button("导入文件夹",(o,e)=>ImportFolder()));topActions.Controls.Add(Theme.Button("批量管理",(o,e)=>BatchManage()));topActions.Controls.Add(Theme.Button("＋ 新建技能包",(o,e)=>EditSkill(null),true,true));header.Controls.Add(topActions,1,0);main.Controls.Add(header,0,1);
   var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(25,19,19,15)};main.Controls.Add(scroll,0,2);
   var layout=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=5,BackColor=Theme.Paper,Margin=new Padding(0)};
@@ -422,7 +424,7 @@ namespace RocketSkillDesk {
      foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){var e=entries["assets/"+group.Key];var a=new Asset{name=group.First().name,path=NewId()+SecureFiles.AssetExtension(group.Key)};created.Add(a);string dest=AssetPath(a);using(var input=e.Open())using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None))SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,e.Length);map[group.Key]=a.path;}
      foreach(var a in all)a.path=map[a.path];
     }
-    Data=incoming;if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
+    Data=incoming;RenameLegacyDesignCategory(Data);EnsureStoryboard(Data);if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
    }catch(Exception ex){if(committed){MessageBox.Show(this,"数据已恢复并保存，但界面刷新失败，请重新启动："+ex.Message);return;}Data=before;foreach(var a in created){try{File.Delete(AssetPath(a));}catch{}}Render();MessageBox.Show(this,"恢复失败；原技能库未被替换："+ex.Message);}
   }
  }
@@ -431,7 +433,7 @@ namespace RocketSkillDesk {
   var incoming=new LibraryData{categories=new List<Category>(),skills=new List<Skill>()};
   foreach(var v in Arr(obj["categories"])){var c=(Dictionary<string,object>)v;incoming.categories.Add(new Category{id=Str(c,"id"),name=Str(c,"name"),color=Str(c,"color"),mark=Str(c,"mark")});}
   foreach(var v in Arr(obj["skills"])){var x=(Dictionary<string,object>)v;var s=new Skill{id=Str(x,"id"),created=Now(),favorite=x.ContainsKey("favorite")&&Convert.ToBoolean(x["favorite"]),history=new List<Revision>()};ReadLegacyRevision(s,x,created);if(x.ContainsKey("history"))foreach(var h in Arr(x["history"])){var r=new Revision();ReadLegacyRevision(r,(Dictionary<string,object>)h,created);s.history.Add(r);}incoming.skills.Add(s);}
-  Validate(incoming);EnsureAnimation(incoming);incoming.schemaVersion=130;Data=incoming;if(!Save())throw new IOException("无法保存迁移结果。");created.Clear();
+  Validate(incoming);RenameLegacyDesignCategory(incoming);EnsureStoryboard(incoming);EnsureAnimation(incoming);incoming.schemaVersion=130;Data=incoming;if(!Save())throw new IOException("无法保存迁移结果。");created.Clear();
  }
  static object[] Arr(object o){var a=o as object[];return a??new object[0];}
  static string Str(Dictionary<string,object> d,string key){return d.ContainsKey(key)?Convert.ToString(d[key]):"";}

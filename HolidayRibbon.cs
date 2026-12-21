@@ -43,13 +43,13 @@ namespace RocketSkillDesk {
    Invalidate();
   }
   protected override void Dispose(bool disposing){if(disposing&&!disposed){disposed=true;DetachForm();if(timer!=null){timer.Stop();timer.Dispose();}watch.Stop();}base.Dispose(disposing);}
-  static float WireY(float x,float width,float height){return height*(.23f+.12f*(float)Math.Sin(x/Math.Max(1,width)*Math.PI*6.0));}
+  static float WireY(float x,float width,float height){return height*(.19f+.09f*(float)Math.Sin(x/Math.Max(1,width)*Math.PI*6.0));}
   static Color Mix(Color a,Color b,float t){return Color.FromArgb((int)(a.R+(b.R-a.R)*t),(int)(a.G+(b.G-a.G)*t),(int)(a.B+(b.B-a.B)*t));}
   protected override void OnPaint(PaintEventArgs e){
    base.OnPaint(e);if(Width<1||Height<1)return;
    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
    float w=Width,h=Height;
-   using(var bg=new LinearGradientBrush(ClientRectangle,Color.FromArgb(14,54,47),Color.FromArgb(35,86,68),LinearGradientMode.Horizontal))g.FillRectangle(bg,ClientRectangle);
+   using(var bg=new LinearGradientBrush(ClientRectangle,Color.FromArgb(10,37,35),Color.FromArgb(35,84,65),LinearGradientMode.Vertical))g.FillRectangle(bg,ClientRectangle);
    // Slow snow stays in the banner; it does not cover the content area.
    int limit=Math.Min(flakes.Length,Math.Max(12,Width/23));
    for(int i=0;i<limit;i++){var f=flakes[i];float x=f.x*w,y=f.y*h,r=f.size;
@@ -76,10 +76,10 @@ namespace RocketSkillDesk {
    for(int i=0;i<=points;i++){float x=w*i/points;line[i]=new PointF(x,WireY(x,w,h));}
    using(var shadow=new Pen(Color.FromArgb(70,5,23,20),4))g.DrawLines(shadow,line);
    using(var wire=new Pen(Color.FromArgb(130,170,126,65),1.1f))g.DrawLines(wire,line);
-   int bulbs=Math.Max(1,(Width-12)/42);
+   int bulbs=Math.Max(1,(Width-12)/48);
    for(int i=0;i<bulbs;i++){
-    float x=w*(i+.5f)/bulbs,y=WireY(x,w,h);float drop=3+(i%3)*3;
-    float cy=y+drop+h*.18f;float bw=Math.Min(9f,h*.18f),bh=Math.Min(14f,h*.29f);
+    float x=w*(i+.5f)/bulbs,y=WireY(x,w,h);float drop=4+(i%3)*4;
+    float cy=y+drop+h*.19f;float bw=Math.Min(12f,h*.18f),bh=Math.Min(19f,h*.29f);
     float gain=motion?(float)(.78+.22*Math.Sin(phase*.75+i*1.77)):.98f;
     Color c=palette[(i*3+i/5)%palette.Length];
     // Glow is drawn with translucent, broad halos and does not flash.
@@ -91,7 +91,28 @@ namespace RocketSkillDesk {
     using(var outer=new Pen(Color.FromArgb(155,c),.8f))g.DrawEllipse(outer,rect);
     using(var shine=new SolidBrush(Color.FromArgb(190,255,255,235)))g.FillEllipse(shine,rect.X+1.7f,rect.Y+2,bw*.21f,bh*.3f);
    }
-   using(var gold=new Pen(Color.FromArgb(110,220,182,107),1))g.DrawLine(gold,0,h-1,w,h-1);
+   // Small champagne-gold and cranberry glass ornaments alternate with the lights.
+   for(int i=0;i<bulbs-1;i++){
+    if(i%4!=1)continue;
+    float x=w*(i+1f)/bulbs, y=WireY(x,w,h),cy=h*.73f, r=Math.Min(7.5f,h*.12f);
+    if(cy-r<y+3)continue;
+    using(var thread=new Pen(Color.FromArgb(180,218,181,106),1))g.DrawLine(thread,x,y,x,cy-r);
+    Color tint=i%8==1?Color.FromArgb(213,174,100):Color.FromArgb(167,58,76);
+    var ornament=new RectangleF(x-r,cy-r,r*2,r*2);
+    using(var glass=new LinearGradientBrush(ornament,Mix(tint,Color.White,.38f),Mix(tint,Color.FromArgb(58,24,31),.45f),LinearGradientMode.ForwardDiagonal))g.FillEllipse(glass,ornament);
+    using(var rim=new Pen(Color.FromArgb(175,236,209,154),.8f))g.DrawEllipse(rim,ornament);
+    using(var cap=new SolidBrush(Color.FromArgb(223,189,118)))g.FillRectangle(cap,x-r*.35f,cy-r-2,r*.7f,3);
+    using(var shine=new SolidBrush(Color.FromArgb(150,255,249,221)))g.FillEllipse(shine,x-r*.5f,cy-r*.55f,r*.42f,r*.30f);
+   }
+   // Sparse four-point star glints, slow breathing rather than rapid flashing.
+   for(int i=0;i<Math.Max(1,Width/180);i++){
+    float x=w*(i+.38f)/Math.Max(1,Width/180), y=h*(i%2==0?.76f:.44f);
+    float r=3.2f;int a=motion?(int)(105+45*Math.Sin(phase*.5+i)):140;
+    var star=new PointF[]{new PointF(x,y-r*1.5f),new PointF(x+.8f,y-.8f),new PointF(x+r,y),new PointF(x+.8f,y+.8f),new PointF(x,y+r*1.5f),new PointF(x-.8f,y+.8f),new PointF(x-r,y),new PointF(x-.8f,y-.8f)};
+    using(var b=new SolidBrush(Color.FromArgb(a,255,231,171)))g.FillPolygon(b,star);
+   }
+   using(var gold=new Pen(Color.FromArgb(175,220,182,107),1))g.DrawLine(gold,0,h-2,w,h-2);
+   using(var shadow=new Pen(Color.FromArgb(100,6,30,25),1))g.DrawLine(shadow,0,h-1,w,h-1);
   }
  }
 }

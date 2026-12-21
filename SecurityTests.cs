@@ -8,6 +8,11 @@ namespace RocketSkillDesk {
   public static int Main(){
    string root=Path.Combine(Path.GetTempPath(),"rocket-selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    try{
+    var data=new LibraryData{categories=new System.Collections.Generic.List<Category>{new Category{id="format",name="形式化技能",mark="形"},new Category{id="custom",name="自定义分类",mark="自"}},skills=new System.Collections.Generic.List<Skill>{new Skill{id="test",category="format",history=new System.Collections.Generic.List<Revision>{new Revision{category="format"}}}}};
+    Check(Desk.RenameLegacyDesignCategory(data),"rename legacy design category");
+    Check(data.categories[0].name=="设计类技能"&&data.categories[0].id=="format"&&data.categories[0].mark=="设"&&data.categories[1].name=="自定义分类","preserve category identity and custom names");
+    Check(data.skills[0].category=="format"&&data.skills[0].history[0].category=="format"&&!Desk.RenameLegacyDesignCategory(data),"preserve skill and history references; idempotent");
+    Check(Desk.EnsureStoryboard(data)&&data.categories[2].name=="分镜技能"&&data.categories[2].id=="storyboard"&&!Desk.EnsureStoryboard(data),"create storyboard category once");
     Check(ReleaseCheck.Compare("1.0.10","1.0.9")==1,"numeric version 1.0.10 > 1.0.9");
     Check(ReleaseCheck.Compare("v1.3.2","1.3.2.0")==0,"equal versions");
     Check(ReleaseCheck.Compare("2.0.0","10.0.0")==-1,"major version numeric");
