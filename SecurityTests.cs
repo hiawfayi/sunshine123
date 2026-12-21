@@ -5,7 +5,7 @@ namespace RocketSkillDesk {
  static class SecurityTests {
   static void Check(bool c,string name){if(!c)throw new Exception("FAIL: "+name);Console.WriteLine("PASS: "+name);}
   static void Reject(Action a,string name){bool rejected=false;try{a();}catch(IOException){rejected=true;}Check(rejected,name);}
-  public static int Main(){
+  [STAThread] public static int Main(){
    string root=Path.Combine(Path.GetTempPath(),"rocket-selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    try{
     var data=new LibraryData{categories=new System.Collections.Generic.List<Category>{new Category{id="format",name="形式化技能",mark="形"},new Category{id="custom",name="自定义分类",mark="自"}},skills=new System.Collections.Generic.List<Skill>{new Skill{id="test",category="format",history=new System.Collections.Generic.List<Revision>{new Revision{category="format"}}}}};
@@ -20,6 +20,30 @@ namespace RocketSkillDesk {
     Check(Desk.MatchesTopic(tagged,"教会舞台")&&Desk.MatchesTopic(tagged,"自定义标签")&&!Desk.MatchesTopic(tagged,"灾难场景"),"topic and custom tags");
     Check(Desk.GridColumns(1080,0,0)==4&&Desk.GridColumns(1800,0,0)==5&&Desk.GridColumns(1800,0,6)==6&&Desk.GridColumns(600,1,6)==1&&Desk.GridColumns(1800,2,6)==1,"responsive columns");
     var js=new System.Web.Script.Serialization.JavaScriptSerializer();var existing=js.Deserialize<Skill>("{\"name\":\"旧技能\"}");Check(!existing.pinned,"legacy index default pin");existing.pinned=true;Check(js.Deserialize<Skill>(js.Serialize(existing)).pinned,"pin persists");
+    // Menu actions must execute after WinForms dispatch; changing the current
+    // menu target cannot change an already queued operation.
+    using(var owner=new System.Windows.Forms.Form()){
+     var handle=owner.Handle;
+     var first=new Skill{name="first"};var second=new Skill{name="second"};
+     int edits=0,exports=0,details=0;
+     using(var menu=new SkillActionsMenu(owner,s=>s.pinned=!s.pinned,s=>edits++,s=>exports++,s=>details++)){
+      menu.SetTarget(first);
+      menu.Items[0].PerformClick();
+      menu.SetTarget(second);
+      Check(!first.pinned&&!second.pinned,"pin action is deferred");
+      System.Windows.Forms.Application.DoEvents();
+      Check(first.pinned&&!second.pinned&&!menu.IsDisposed,"pin captured skill and keep reusable menu");
+      menu.SetTarget(first);
+      Check(menu.Items[0].Text=="取消置顶","pin menu changes to unpin");
+      menu.Items[0].PerformClick();
+      menu.Items[1].PerformClick();
+      menu.Items[2].PerformClick();
+      menu.Items[3].PerformClick();
+      Check(first.pinned&&edits==0&&exports==0&&details==0,"all menu actions deferred");
+      System.Windows.Forms.Application.DoEvents();
+      Check(!first.pinned&&edits==1&&exports==1&&details==1&&!menu.IsDisposed,"unpin and other menu actions execute once");
+     }
+    }
     Check(ReleaseCheck.Compare("1.0.10","1.0.9")==1,"numeric version 1.0.10 > 1.0.9");
     Check(ReleaseCheck.Compare("v1.3.2","1.3.2.0")==0,"equal versions");
     Check(ReleaseCheck.Compare("2.0.0","10.0.0")==-1,"major version numeric");
