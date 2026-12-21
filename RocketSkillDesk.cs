@@ -478,7 +478,7 @@ namespace RocketSkillDesk {
      }
      target.notes=(target.notes??"").Trim()+"\r\nZIP 导入："+Path.GetFileName(file)+"，识别 "+imgs.Count+" 张图、"+snippets.Count+" 个文本，跳过 "+skipped+" 个目录或不支持/超限条目。";
     }
-   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&source.Length<=3L*1024*1024)snippets.Add(new KeyValuePair<string,string>(Path.GetFileName(file),ReadProtectedText(AssetPath(original),AssetContext(original),3L*1024*1024)));}
+   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&source.Length<=3L*1024*1024)snippets.Add(new KeyValuePair<string,string>(Path.GetFileName(file),ReadProtectedText(AssetPath(original),AssetContext(original.path),3L*1024*1024)));}
    }
    if(snippets.Count>0){
     var ordered=snippets.OrderBy(k=>Path.GetFileName(k.Key).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase)?0:Path.GetFileName(k.Key).Equals("README.md",StringComparison.OrdinalIgnoreCase)?1:2).ThenBy(k=>k.Key).ToList();
