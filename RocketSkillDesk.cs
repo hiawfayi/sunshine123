@@ -16,14 +16,19 @@ namespace RocketSkillDesk {
  public class Category { public string id {get;set;} public string name {get;set;} public string color {get;set;} public string mark {get;set;} }
  public class Asset { public string name {get;set;} public string path {get;set;} }
  public class Revision { public string name {get;set;} public string category {get;set;} public string version {get;set;} public string content {get;set;} public string notes {get;set;} public string tags {get;set;} public string cloud {get;set;} public string quality {get;set;} public int rating {get;set;} public string updated {get;set;} public List<Asset> images {get;set;} public List<Asset> files {get;set;} public int cover {get;set;} }
- public class Skill : Revision { public string id {get;set;} public string created {get;set;} public bool favorite {get;set;} public string lastUsed {get;set;} public int useCount {get;set;} public List<Revision> history {get;set;} }
+ public class Skill : Revision { public string id {get;set;} public string created {get;set;} public bool favorite {get;set;} public bool pinned {get;set;} public string lastUsed {get;set;} public int useCount {get;set;} public List<Revision> history {get;set;} }
  public class LibraryData { public List<Category> categories {get;set;} public List<Skill> skills {get;set;} public int schemaVersion {get;set;} }
  static class SecureFiles {
  public const long MaxIndex=64L*1024*1024, MaxLegacy=128L*1024*1024, MaxAsset=2L*1024*1024*1024, MaxRestore=20L*1024*1024*1024;
  public const int MaxEntries=50000;
- public static bool ExistsNoLink(string path){
+ static bool CheckNode(string path){
   try{var a=File.GetAttributes(path);if((a&FileAttributes.ReparsePoint)!=0)throw new IOException("不允许使用重解析点或符号链接："+Path.GetFileName(path));return true;}
   catch(FileNotFoundException){return false;}catch(DirectoryNotFoundException){return false;}
+ }
+ public static bool ExistsNoLink(string path){
+  string full=Path.GetFullPath(path),parent=Path.GetDirectoryName(full);
+  while(!String.IsNullOrEmpty(parent)){CheckNode(parent);parent=Path.GetDirectoryName(parent);}
+  return CheckNode(full);
  }
  public static void CheckDirectory(string path){if(!ExistsNoLink(path)||(File.GetAttributes(path)&FileAttributes.Directory)==0)throw new IOException("数据目录无效。");}
  public static bool ValidAssetName(string name){return !String.IsNullOrEmpty(name)&&Regex.IsMatch(name,@"\A[0-9a-fA-F]{32}(?:\.[a-zA-Z0-9_-]{1,11})?\z",RegexOptions.CultureInvariant);}
@@ -33,7 +38,7 @@ namespace RocketSkillDesk {
  }
  public static void CopyBounded(Stream input,Stream output,long max,long expected){
   if(expected<0||expected>max)throw new IOException("文件超过安全大小限制。");
-  var buf=new byte[81920];long n=0;int got;while((got=input.Read(buf,0,buf.Length))>0){n+=got;if(n>max||n>expected)throw new IOException("实际文件大小超过声明限制。");output.Write(buf,0,got);}if(n!=expected)throw new IOException("文件实际大小与声明不一致。");
+  var buf=new byte[81920];try{long n=0;int got;while((got=input.Read(buf,0,buf.Length))>0){n+=got;if(n>max||n>expected)throw new IOException("实际文件大小超过声明限制。");output.Write(buf,0,got);}if(n!=expected)throw new IOException("文件实际大小与声明不一致。");}finally{Array.Clear(buf,0,buf.Length);}
  }
  public static void AtomicWrite(string target,Action<string> write,string backup=null){
   string dir=Path.GetDirectoryName(Path.GetFullPath(target));CheckDirectory(dir);ExistsNoLink(target);if(backup!=null)ExistsNoLink(backup);
@@ -42,21 +47,72 @@ namespace RocketSkillDesk {
  }
  public static void WriteTextNew(string path,string txt){using(var fs=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))using(var sw=new StreamWriter(fs,new UTF8Encoding(false)))sw.Write(txt);}
  public static bool IsInside(string dir,string file){string root=Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;return Path.GetFullPath(file).StartsWith(root,StringComparison.OrdinalIgnoreCase);}
- public static void ValidateExport(string root,string target){if(IsInside(root,target)||String.Equals(Path.GetFullPath(root),Path.GetFullPath(target),StringComparison.OrdinalIgnoreCase))throw new IOException("请导出到技能库数据目录外。");}
+ internal static bool SafeExportSyntax(string target){
+  if(String.IsNullOrWhiteSpace(target)||target.Any(Char.IsControl))return false;
+  string t=target.Replace('/','\\');
+  if(t.StartsWith(@"\\?\",StringComparison.Ordinal)||t.StartsWith(@"\\.\",StringComparison.Ordinal))return false;
+  bool drive=t.Length>=3&&Char.IsLetter(t[0])&&t[1]==':'&&t[2]=='\\';
+  if(!drive&&!t.StartsWith(@"\\",StringComparison.Ordinal))return false;
+  string rest=drive?t.Substring(3):t.Substring(2);
+  if(rest.IndexOf(':')>=0)return false;
+  var segments=rest.Split('\\');
+  foreach(var part in segments){
+   if(String.IsNullOrEmpty(part)||part=="."||part==".."||part.EndsWith(".")||part.EndsWith(" ")||part.IndexOfAny(Path.GetInvalidFileNameChars())>=0)return false;
+   string stem=part.Split('.')[0].TrimEnd().ToUpperInvariant();
+   if(Regex.IsMatch(stem,@"\A(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|COM[1-9¹²³]|LPT[1-9¹²³])\z"))return false;
+  }
+  return drive||segments.Length>=3;
+ }
+ public static void ValidateExport(string root,string target){
+  if(!SafeExportSyntax(target))throw new IOException("导出路径无效（禁止设备名、数据流及路径别名）。");
+  if(IsInside(root,target)||String.Equals(Path.GetFullPath(root),Path.GetFullPath(target),StringComparison.OrdinalIgnoreCase))throw new IOException("请导出到技能库数据目录外。");
+  ExistsNoLink(target);
+ }
  }
  static class Program {
  [STAThread] static void Main() {
   Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false);
-  try { string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据");Directory.CreateDirectory(root);SecureFiles.CheckDirectory(root);string lockPath=Path.Combine(root,".running-lock");SecureFiles.ExistsNoLink(lockPath);using(var instance=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){if(!PasswordGate.Unlock(root))return;Application.Run(new Desk());} } catch(Exception ex) { MessageBox.Show("无法启动火箭技能台：\n"+ex.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error); }
+  try { string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据");Directory.CreateDirectory(root);SecureFiles.CheckDirectory(root);string lockPath=Path.Combine(root,".running-lock");SecureFiles.ExistsNoLink(lockPath);using(var instance=new FileStream(lockPath,FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None)){if(!Vault.UnlockIfNeeded(root))return;try{Application.Run(new Desk());}finally{if(Vault.Active!=null){Vault.Active.Dispose();Vault.Active=null;}}} } catch(Exception ex) { MessageBox.Show("无法启动火箭技能台：\n"+ex.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error); }
  }
+ }
+ static class ImagePreflight {
+  static uint BE(byte[] b,int p){return ((uint)b[p]<<24)|((uint)b[p+1]<<16)|((uint)b[p+2]<<8)|b[p+3];}
+  static bool Dimensions(long w,long h){return w>0&&h>0&&w<=40000000L&&h<=40000000L&&w*h<=40000000L;}
+  internal static bool IsSupported(Stream source,string extension){
+   var b=new byte[32];int n=0;while(n<b.Length){int r=source.Read(b,n,b.Length-n);if(r==0)break;n+=r;}
+   if(n>=8&&b[0]==137&&b[1]==80&&b[2]==78&&b[3]==71&&b[4]==13&&b[5]==10&&b[6]==26&&b[7]==10)
+    return n>=24&&BE(b,8)==13&&b[12]==73&&b[13]==72&&b[14]==68&&b[15]==82&&Dimensions(BE(b,16),BE(b,20));
+   if(n>=6&&b[0]==71&&b[1]==73&&b[2]==70&&b[3]==56&&(b[4]==55||b[4]==57)&&b[5]==97)
+    return n>=10&&Dimensions(b[6]+256*b[7],b[8]+256*b[9]);
+   if(n>=2&&b[0]==66&&b[1]==77){
+    if(n<18)return false;uint dib=BitConverter.ToUInt32(b,14);
+    if(dib==12)return n>=22&&Dimensions(BitConverter.ToUInt16(b,18),BitConverter.ToUInt16(b,20));
+    if(dib>=40)return n>=26&&Dimensions(BitConverter.ToInt32(b,18),Math.Abs((long)BitConverter.ToInt32(b,22)));
+   }
+   // JPEG, WebP, TIFF and uncommon bitmap headers retain the existing decoder checks.
+   return n>=8;
+  }
  }
  static class Theme {
- public static Color Pine=ColorTranslator.FromHtml("#1B5146"), PineDark=ColorTranslator.FromHtml("#123B35"), Berry=ColorTranslator.FromHtml("#A43C4F"), Gold=ColorTranslator.FromHtml("#D8B877"), Paper=ColorTranslator.FromHtml("#F6F8F4"), Ink=ColorTranslator.FromHtml("#213D36"), Muted=ColorTranslator.FromHtml("#6C7B74"), Line=ColorTranslator.FromHtml("#D7E3DC"), White=Color.White, Pale=ColorTranslator.FromHtml("#E5F0E9");
+ public static Color Pine=ColorTranslator.FromHtml("#1B5146"), PineDark=ColorTranslator.FromHtml("#123B35"), Berry=ColorTranslator.FromHtml("#A43C4F"), Gold=ColorTranslator.FromHtml("#D8B877"), Paper=ColorTranslator.FromHtml("#F7F5EF"), Ink=ColorTranslator.FromHtml("#213D36"), Muted=ColorTranslator.FromHtml("#6C7B74"), Line=ColorTranslator.FromHtml("#DFE5DB"), White=Color.White, Pale=ColorTranslator.FromHtml("#E5F0E9");
  public static Font Font(float sz, bool bold=false){return new Font("Microsoft YaHei UI",sz,bold?FontStyle.Bold:FontStyle.Regular);}
  public static Button Button(string txt,EventHandler click=null,bool primary=false,bool red=false){var b=new Button{Text=txt,FlatStyle=FlatStyle.Flat,BackColor=primary?(red?Berry:Pine):White,ForeColor=primary?White:Ink,Font=Font(10),Cursor=Cursors.Hand,Height=37,AutoSize=true,Padding=new Padding(10,0,10,0),Margin=new Padding(5,3,5,3)};b.FlatAppearance.BorderColor=primary?b.BackColor:Line;b.FlatAppearance.MouseOverBackColor=primary?(red?Color.FromArgb(137,44,57):PineDark):Pale;if(click!=null)b.Click+=click;return b;}
  public static Label Label(string txt,float sz=11,bool bold=false,Color? color=null){return new Label{Text=txt,Font=Font(sz,bold),ForeColor=color??Ink,AutoSize=true,Margin=new Padding(0,4,0,4)};}
  public static TextBox Text(string value="",bool multi=false){return new TextBox{Text=value??"",Multiline=multi,ScrollBars=multi?ScrollBars.Vertical:ScrollBars.None,Font=Font(11),BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Dock=DockStyle.Fill,AcceptsReturn=multi,WordWrap=true};}
  public static Color CategoryColor(Category c){try{return ColorTranslator.FromHtml(c.color);}catch{return Pine;}}
+ }
+ class RoundedSkillCard : Panel {
+  Color tone;
+  public RoundedSkillCard(Color accent){tone=accent;DoubleBuffered=true;SetStyle(ControlStyles.ResizeRedraw,true);}
+  protected override void OnPaint(PaintEventArgs e){
+   base.OnPaint(e);if(Width<20||Height<20)return;
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+   using(var path=new GraphicsPath()){
+    int d=14;path.AddArc(1,1,d,d,180,90);path.AddArc(Width-d-2,1,d,d,270,90);path.AddArc(Width-d-2,Height-d-2,d,d,0,90);path.AddArc(1,Height-d-2,d,d,90,90);path.CloseFigure();
+    using(var b=new SolidBrush(Color.White))g.FillPath(b,path);using(var p=new Pen(Theme.Line))g.DrawPath(p,path);
+   }
+   using(var p=new Pen(tone,3)){p.StartCap=LineCap.Round;p.EndCap=LineCap.Round;g.DrawLine(p,4,15,4,Height-16);}
+  }
  }
  class RocketLogo : Control {
  public RocketLogo(){DoubleBuffered=true;Size=new Size(52,52);}
@@ -123,29 +179,31 @@ namespace RocketSkillDesk {
  public LibraryData Data;
  JavaScriptSerializer json=new JavaScriptSerializer{MaxJsonLength=(int)SecureFiles.MaxLegacy,RecursionLimit=64};
  string view="all", editingCategory=null;
- TextBox search; ComboBox sort,qualityFilter; Label pageLabel; Button pagePrev,pageNext; int page=0; const int PerPage=24;
+ TextBox search; ComboBox sort,qualityFilter,prefixFilter,topicFilter,viewMode,columnMode; Label pageLabel; Button pagePrev,pageNext; int page=0;
+ ToolTip hints=new ToolTip{AutoPopDelay=12000,InitialDelay=300,ReshowDelay=100}; System.Windows.Forms.Timer refreshTimer; Panel cardScroll; TableLayoutPanel cardLayout; bool filtersUpdating=false;
+ int PageSize {get{return viewMode!=null&&viewMode.SelectedIndex==2?36:20;}}
  FlowLayoutPanel nav, cards, categoryCards;
  Label title, subtitle, status, count;
  Panel categoryPanel, contentPanel;
  bool rendering=false; UpdateController updates;
  public Desk(){
   Text="火箭技能台  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
-  StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1360,850); AutoScaleMode=AutoScaleMode.Dpi;
+  StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1450,900); AutoScaleMode=AutoScaleMode.Dpi;
   Root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据"); DataPath=Path.Combine(Root,"skills.json"); AssetsPath=Path.Combine(Root,"assets"); Directory.CreateDirectory(AssetsPath);SecureFiles.CheckDirectory(Root);SecureFiles.CheckDirectory(AssetsPath);
-  updates=new UpdateController(this);Data=LoadData(); BuildUI(); bool migrated=RenameLegacyDesignCategory(Data);if(EnsureStoryboard(Data))migrated=true; if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;migrated=true;} if(OrderCategories(Data))migrated=true; if(migrated&&!Save())throw new IOException("无法保存分类迁移，请检查磁盘或权限。"); Render();Shown+=(o,e)=>updates.Startup();
+  updates=new UpdateController(this);Data=LoadData(); BuildUI(); bool migrated=RenameLegacyDesignCategory(Data);if(EnsureStoryboard(Data))migrated=true; if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;migrated=true;} if(OrderCategories(Data))migrated=true; if(migrated&&!Save())throw new IOException("无法保存分类迁移，请检查磁盘或权限。"); Render();Shown+=(o,e)=>{Render();updates.Startup();};
  }
  LibraryData DefaultData(){return new LibraryData{categories=new List<Category>{
  new Category{id="speech",name="口播技能",color="#A43C4F",mark="口"},new Category{id="reel",name="Reel 技能",color="#26705C",mark="R"},new Category{id="format",name="设计类技能",color="#BA8948",mark="设"},new Category{id="animation",name="动画技能",color="#92724E",mark="动"},new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"},new Category{id="other",name="其他技能",color="#637D75",mark="技"},new Category{id="work",name="实用工作",color="#8B5963",mark="工"}},skills=new List<Skill>()};}
  LibraryData LoadData(){
-  if(!SecureFiles.ExistsNoLink(DataPath))return DefaultData();
-  try{var d=json.Deserialize<LibraryData>(SecureFiles.ReadText(DataPath,SecureFiles.MaxIndex)); Validate(d); return d;}
+  if(!SecureFiles.ExistsNoLink(DataPath)){if(Vault.Active!=null)throw new IOException("加密库缺少索引，已停止启动。");return DefaultData();}
+  try{var d=json.Deserialize<LibraryData>(ReadProtectedText(DataPath,"index",SecureFiles.MaxIndex)); Validate(d); return d;}
   catch(Exception e){MessageBox.Show("本地技能库无法读取。为避免覆盖旧数据，软件将退出。\n"+e.Message);throw;}
  }
  void Validate(LibraryData d){
   if(d==null||d.categories==null||d.categories.Count==0||d.skills==null)throw new Exception("技能库格式无效。");
   if(d.categories.Any(c=>c==null||String.IsNullOrWhiteSpace(c.id)||String.IsNullOrWhiteSpace(c.name))||d.categories.Select(c=>c.id).Distinct().Count()!=d.categories.Count)throw new Exception("分类数据无效。");
-  if(d.skills.Any(s=>s==null||String.IsNullOrWhiteSpace(s.id)||!d.categories.Any(c=>c.id==s.category))||d.skills.Select(s=>s.id).Distinct().Count()!=d.skills.Count)throw new Exception("技能数据无效。");
-  foreach(var s in d.skills){Normalize(s); if(s.history==null)s.history=new List<Revision>();foreach(var h in s.history){if(h==null)throw new IOException("历史版本无效。");Normalize(h);}} foreach(var a in AllAssets(d)){if(a==null||!SecureFiles.ValidAssetName(a.path))throw new IOException("存在非法附件文件名。");}
+  if(d.skills.Any(s=>s==null||String.IsNullOrWhiteSpace(s.id)||String.IsNullOrWhiteSpace(s.name)||!d.categories.Any(c=>c.id==s.category))||d.skills.Select(s=>s.id).Distinct().Count()!=d.skills.Count)throw new Exception("技能数据无效。");
+  foreach(var s in d.skills){Normalize(s); if(s.history==null)s.history=new List<Revision>();foreach(var h in s.history){if(h==null)throw new IOException("历史版本无效。");Normalize(h);}} foreach(var a in AllAssets(d)){if(a==null||String.IsNullOrWhiteSpace(a.name)||!SecureFiles.ValidAssetName(a.path))throw new IOException("存在非法附件文件名。");}
  }
  IEnumerable<Asset> AllAssets(LibraryData d){return d.skills.SelectMany(x=>new Revision[]{x}.Concat(x.history??new List<Revision>())).SelectMany(r=>r.images.Concat(r.files));}
  internal static bool RenameLegacyDesignCategory(LibraryData d){bool changed=false;foreach(var c in d.categories){if(c.name=="形式化技能"){c.name="设计类技能";if(c.mark=="形")c.mark="设";changed=true;}}return changed;}
@@ -162,7 +220,7 @@ namespace RocketSkillDesk {
  void EnsureAnimation(LibraryData d){if(!d.categories.Any(c=>c.id=="animation"||c.name=="动画技能"))d.categories.Add(new Category{id="animation",name="动画技能",color="#92724E",mark="动"});}
  void Normalize(Revision s){if(String.IsNullOrEmpty(s.quality))s.quality="待测试";if(s.rating<0||s.rating>10)s.rating=0;if(s.images==null)s.images=new List<Asset>(); if(s.files==null)s.files=new List<Asset>(); if(s.version==null)s.version="v1.0";}
  public bool Save(){
-  try{SecureFiles.CheckDirectory(Root);SaveDailyIndex();string data=json.Serialize(Data);if(Encoding.UTF8.GetByteCount(data)>SecureFiles.MaxIndex)throw new IOException("索引超过 64MB；请拆分过大的技能库。");SecureFiles.AtomicWrite(DataPath,tmp=>SecureFiles.WriteTextNew(tmp,data),DataPath+".bak");status.Text="●  已保存到本地";return true;}
+  try{SecureFiles.CheckDirectory(Root);SaveDailyIndex();string data=json.Serialize(Data);if(Encoding.UTF8.GetByteCount(data)>SecureFiles.MaxIndex)throw new IOException("索引超过 64MB；请拆分过大的技能库。");SecureFiles.AtomicWrite(DataPath,tmp=>WriteProtectedText(tmp,"index",data),DataPath+".bak");status.Text=Vault.Active==null?"●  已保存到本地":"●  已加密保存";return true;}
   catch(Exception e){status.Text="保存失败";MessageBox.Show(this,"保存失败，请不要关闭软件：\n"+e.Message,"火箭技能台",MessageBoxButtons.OK,MessageBoxIcon.Error);return false;}
  }
  void SaveDailyIndex(){
@@ -174,10 +232,25 @@ namespace RocketSkillDesk {
  public Category Cat(string id){return Data.categories.FirstOrDefault(c=>c.id==id);}
  public string NewId(){return Guid.NewGuid().ToString("N");}
  public string Now(){return DateTime.Now.ToString("yyyy-MM-dd HH:mm");}
- public string AssetPath(Asset a){if(a==null||!SecureFiles.ValidAssetName(a.path))return null;SecureFiles.CheckDirectory(AssetsPath);string path=Path.Combine(AssetsPath,a.path);SecureFiles.ExistsNoLink(path);return path;}
+ public string AssetPath(Asset a){if(a==null||String.IsNullOrWhiteSpace(a.name)||!SecureFiles.ValidAssetName(a.path))return null;SecureFiles.CheckDirectory(AssetsPath);string path=Path.Combine(AssetsPath,a.path);SecureFiles.ExistsNoLink(path);return path;}
+ // All persistent vault data goes through this boundary. Settings with no private
+ // skill content (motion toggle) remain ordinary local preferences.
+ string AssetContext(string path){return "asset/"+Path.GetFileName(path);}
+ void WriteProtected(string path,string ctx,Action<Stream> writer){
+  using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None)){if(Vault.Active==null)writer(output);else Vault.Active.Seal(output,ctx,writer);}
+ }
+ void WriteProtectedText(string path,string ctx,string text){byte[] data=Encoding.UTF8.GetBytes(text);try{WriteProtected(path,ctx,o=>o.Write(data,0,data.Length));}finally{Array.Clear(data,0,data.Length);}}
+ void CopyProtected(string path,string ctx,Stream output,long max){
+  if(Vault.Active!=null){Vault.Active.OpenFile(path,output,ctx,max);return;}
+  if(!SecureFiles.ExistsNoLink(path))throw new FileNotFoundException("文件不存在。");using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))SecureFiles.CopyBounded(input,output,max,input.Length);
+ }
+ string ReadProtectedText(string path,string ctx,long max){if(Vault.Active==null)return SecureFiles.ReadText(path,max);using(var ms=new Vault.WipingMemoryStream(Vault.Active.ReadBytes(path,ctx,max)))using(var reader=new StreamReader(ms,Encoding.UTF8,true))return reader.ReadToEnd();}
+ Stream ReadProtectedImage(string path){if(Vault.Active==null)return new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);return new Vault.WipingMemoryStream(Vault.Active.ReadBytes(path,AssetContext(path),40L*1024*1024));}
+ void WriteAssetZip(ZipArchive z,string name,string path){using(var output=z.CreateEntry(name,CompressionLevel.Optimal).Open())CopyProtected(path,AssetContext(path),output,SecureFiles.MaxAsset);}
  public Image GetImage(Asset a){
-  try{string p=AssetPath(a);if(p==null||!File.Exists(p)||!IsImage(p)||new FileInfo(p).Length>40L*1024*1024)return null;
-   using(var fs=new FileStream(p,FileMode.Open,FileAccess.Read,FileShare.Read)){
+  try{string p=AssetPath(a);if(p==null||!File.Exists(p)||!IsImage(p)||new FileInfo(p).Length>40L*1024*1024+64)return null;
+   using(var fs=ReadProtectedImage(p)){
+    if(!ImagePreflight.IsSupported(fs,Path.GetExtension(p)))return null;fs.Position=0;
     try{using(var im=Image.FromStream(fs,false,false)){if(im.Width<=0||im.Height<=0||(long)im.Width*im.Height>40000000L)return null;return new Bitmap(im);}}
     catch{fs.Position=0;var decoder=System.Windows.Media.Imaging.BitmapDecoder.Create(fs,System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation,System.Windows.Media.Imaging.BitmapCacheOption.None);var frame=decoder.Frames[0];if(frame.PixelWidth<=0||frame.PixelHeight<=0||(long)frame.PixelWidth*frame.PixelHeight>40000000L)return null;var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();encoder.Frames.Add(frame);using(var ms=new MemoryStream()){encoder.Save(ms);ms.Position=0;using(var bmp=new Bitmap(ms)){return new Bitmap(bmp);}}}
    }
@@ -185,97 +258,157 @@ namespace RocketSkillDesk {
  }
  public Asset AddAsset(string filename){
   if(!File.Exists(filename))throw new Exception("找不到文件。");
-  SecureFiles.CheckDirectory(AssetsPath);if(new FileInfo(filename).Length>SecureFiles.MaxAsset)throw new IOException("单个文件不能超过 2GB。");string ext=SecureFiles.AssetExtension(filename);
-  var target=NewId()+ext;
-  string dest=Path.Combine(AssetsPath,target);try{using(var input=new FileStream(filename,FileMode.Open,FileAccess.Read,FileShare.Read))using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None))SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,input.Length);}catch{if(File.Exists(dest))File.Delete(dest);throw;}
+  using(var input=new FileStream(filename,FileMode.Open,FileAccess.Read,FileShare.Read))return AddAssetStream(filename,input);
+ }
+ Asset AddAssetStream(string filename,Stream input){
+  SecureFiles.CheckDirectory(AssetsPath);long size=input.Length-input.Position;if(size<0||size>SecureFiles.MaxAsset)throw new IOException("单个文件不能超过 2GB。");
+  string target=NewId()+SecureFiles.AssetExtension(filename),dest=Path.Combine(AssetsPath,target);
+  try{WriteProtected(dest,AssetContext(dest),output=>SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,size));}catch{if(SecureFiles.ExistsNoLink(dest))File.Delete(dest);throw;}
   return new Asset{name=Path.GetFileName(filename),path=target};
  }
- public void DownloadAsset(Asset a){try{string p=AssetPath(a);if(!File.Exists(p))throw new Exception("本地附件不存在。");using(var dlg=new SaveFileDialog{FileName=Path.GetFileName(a.name),Filter="所有文件|*.*"}){if(dlg.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,dlg.FileName);SecureFiles.AtomicWrite(dlg.FileName,temp=>File.Copy(p,temp,false));}}}catch(Exception e){MessageBox.Show(this,e.Message);}}
+ public void DownloadAsset(Asset a){if(!ConfirmPlainExport())return;try{string p=AssetPath(a);if(!File.Exists(p))throw new Exception("本地附件不存在。");using(var dlg=new SaveFileDialog{FileName=SafeName(Path.GetFileName(a.name)),Filter="所有文件|*.*"}){if(dlg.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,dlg.FileName);SecureFiles.AtomicWrite(dlg.FileName,temp=>{using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))CopyProtected(p,AssetContext(p),output,SecureFiles.MaxAsset);});}}}catch(Exception e){MessageBox.Show(this,e.Message);}}
  public void Preview(Asset a){var im=GetImage(a);if(im==null){MessageBox.Show(this,"此图片无法预览或文件不存在。");return;}using(var f=new Form{Text=a.name,Size=new Size(1050,780),StartPosition=FormStartPosition.CenterParent,BackColor=Theme.PineDark}){var pb=new PictureBox{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=im};f.Controls.Add(pb);f.ShowDialog(this);pb.Image=null;}im.Dispose();}
  public Revision Snapshot(Revision s){return json.Deserialize<Revision>(json.Serialize(s));}
  public Skill SnapshotSkill(Skill s){return json.Deserialize<Skill>(json.Serialize(s));}
- Button NavButton(string text,string id,Color? color=null){var b=new Button{Text=text,Tag=id,TextAlign=ContentAlignment.MiddleLeft,Width=231,Height=44,Margin=new Padding(0,2,0,2),FlatStyle=FlatStyle.Flat,Font=Theme.Font(11,view==id),ForeColor=view==id?Theme.PineDark:(color??Color.FromArgb(225,239,230)),BackColor=view==id?Color.FromArgb(224,238,227):Theme.PineDark,Padding=new Padding(11,0,6,0),Cursor=Cursors.Hand};b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=view==id?Theme.Pale:Theme.Pine;b.Click+=(o,e)=>{view=id;page=0;search.Text="";Render();};return b;}
+ Button NavButton(string text,string id,Color? color=null){var b=new Button{Text=text,Tag=id,TextAlign=ContentAlignment.MiddleLeft,Width=Math.Max(160,nav.ClientSize.Width-20),Height=36,Margin=new Padding(0,2,0,2),FlatStyle=FlatStyle.Flat,Font=Theme.Font(11,view==id),ForeColor=view==id?Theme.PineDark:(color??Color.FromArgb(225,239,230)),BackColor=view==id?Color.FromArgb(224,238,227):Theme.PineDark,Padding=new Padding(11,0,6,0),Cursor=Cursors.Hand};b.FlatAppearance.BorderSize=0;b.FlatAppearance.MouseOverBackColor=view==id?Theme.Pale:Theme.Pine;b.Click+=(o,e)=>{view=id;page=0;ResetFilters(false);Render();};return b;}
  void BuildUI(){
-  var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0),Padding=new Padding(0)};root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,255));root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
+  var root=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,Margin=new Padding(0),Padding=new Padding(0)};root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,250));root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));Controls.Add(root);
   var sidebar=new Panel{Dock=DockStyle.Fill,BackColor=Theme.PineDark,Padding=new Padding(12,0,12,0)};root.Controls.Add(sidebar,0,0);
-  var sb=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,BackColor=Theme.PineDark};sb.RowStyles.Add(new RowStyle(SizeType.Absolute,99));sb.RowStyles.Add(new RowStyle(SizeType.Percent,100));sb.RowStyles.Add(new RowStyle(SizeType.Absolute,264));sidebar.Controls.Add(sb);
+  var sb=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,BackColor=Theme.PineDark};sb.RowStyles.Add(new RowStyle(SizeType.Absolute,86));sb.RowStyles.Add(new RowStyle(SizeType.Percent,100));sb.RowStyles.Add(new RowStyle(SizeType.Absolute,242));sidebar.Controls.Add(sb);
   var brand=new Panel{Dock=DockStyle.Fill};var logo=new RocketLogo{Location=new Point(4,23)};brand.Controls.Add(logo);var brandName=Theme.Label("火箭技能台",17,true,Color.White);brandName.Location=new Point(64,22);brand.Controls.Add(brandName);var brandSub=Theme.Label("离线技能库  v"+ReleaseCheck.CurrentVersion,8,false,Color.FromArgb(195,220,204));brandSub.Location=new Point(65,55);brand.Controls.Add(brandSub);sb.Controls.Add(brand,0,0);
   nav=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,AutoScroll=true,BackColor=Theme.PineDark,Padding=new Padding(0,0,0,5)};sb.Controls.Add(nav,0,1);
   var bottom=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(0,6,0,0)};
-  foreach(var pair in new[]{new[]{ "导出完整备份","backup"},new[]{"恢复备份 / 导入旧版","restore"},new[]{"打开本地数据目录","folder"},new[]{"启动密码设置","password"},new[]{"检查更新","update"}}){var b=Theme.Button(pair[0]);b.Width=225;b.Height=35;b.BackColor=Theme.Pine;b.ForeColor=Color.White;b.FlatAppearance.BorderSize=0;string act=pair[1];b.Click+=(o,e)=>{if(act=="backup")Backup();else if(act=="restore")Restore();else if(act=="password")PasswordGate.Settings(this,Root);else if(act=="update")updates.Check(true);else Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+Root+"\"");};if(act=="update")updates.StatusChanged+=text=>b.Text=text;bottom.Controls.Add(b);}
-  status=Theme.Label("●  本地离线模式",9,false,Color.FromArgb(182,216,193));status.Margin=new Padding(8,10,0,0);bottom.Controls.Add(status);sb.Controls.Add(bottom,0,2);
-  var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=4,BackColor=Theme.Paper};main.RowStyles.Add(new RowStyle(SizeType.Absolute,68));main.RowStyles.Add(new RowStyle(SizeType.Absolute,72));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));main.RowStyles.Add(new RowStyle(SizeType.Absolute,30));root.Controls.Add(main,1,0);
+  foreach(var pair in new[]{new[]{ "导出完整备份","backup"},new[]{"恢复备份 / 导入旧版","restore"},new[]{"打开本地数据目录","folder"},new[]{"安全 / 加密发布","password"},new[]{"检查更新","update"}}){var b=Theme.Button(pair[0]);b.Width=218;b.Height=35;b.BackColor=Theme.Pine;b.ForeColor=Color.White;b.FlatAppearance.BorderSize=0;string act=pair[1];b.Click+=(o,e)=>{if(act=="backup")Backup();else if(act=="restore")Restore();else if(act=="password")SecurityMenu();else if(act=="update")updates.Check(true);else Process.Start(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),"explorer.exe"),"\""+Root+"\"");};if(act=="update")updates.StatusChanged+=text=>b.Text=text;bottom.Controls.Add(b);}
+  status=Theme.Label(Vault.Active==null?"●  本地未加密":"●  加密库已解锁",9,false,Color.FromArgb(182,216,193));status.Margin=new Padding(8,10,0,0);bottom.Controls.Add(status);sb.Controls.Add(bottom,0,2);
+  var main=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,BackColor=Theme.Paper};main.RowStyles.Add(new RowStyle(SizeType.Absolute,54));main.RowStyles.Add(new RowStyle(SizeType.Absolute,62));main.RowStyles.Add(new RowStyle(SizeType.Absolute,104));main.RowStyles.Add(new RowStyle(SizeType.Percent,100));main.RowStyles.Add(new RowStyle(SizeType.Absolute,28));root.Controls.Add(main,1,0);
   var holidayBar=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,RowCount=1,BackColor=Theme.PineDark,Margin=new Padding(0),Padding=new Padding(0)};
   holidayBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));holidayBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));holidayBar.RowStyles.Add(new RowStyle(SizeType.Percent,100));
   var ribbon=new HolidayRibbon{Dock=DockStyle.Fill,Margin=new Padding(0)};string motionFile=Path.Combine(Root,"holiday-motion.txt");
   try{if(SecureFiles.ExistsNoLink(motionFile))ribbon.MotionEnabled=SecureFiles.ReadText(motionFile,32).Trim()!="off";}catch{}
   holidayBar.Controls.Add(ribbon,0,0);
-  var motionButton=Theme.Button(ribbon.MotionEnabled?"动效：开启":"动效：关闭");motionButton.AutoSize=false;motionButton.Dock=DockStyle.Fill;motionButton.Margin=new Padding(6,15,9,15);motionButton.Padding=new Padding(0);motionButton.BackColor=Theme.Pine;motionButton.ForeColor=Color.White;motionButton.FlatAppearance.BorderColor=Theme.Gold;
+  var motionButton=Theme.Button(ribbon.MotionEnabled?"动效：开启":"动效：关闭");motionButton.AutoSize=false;motionButton.Dock=DockStyle.Fill;motionButton.Margin=new Padding(6,9,9,9);motionButton.Padding=new Padding(0);motionButton.BackColor=Theme.Pine;motionButton.ForeColor=Color.White;motionButton.FlatAppearance.BorderColor=Theme.Gold;
   motionButton.AccessibleName="切换圣诞彩灯与飘雪动效";motionButton.Click+=(o,e)=>{ribbon.MotionEnabled=!ribbon.MotionEnabled;motionButton.Text=ribbon.MotionEnabled?"动效：开启":"动效：关闭";try{SecureFiles.AtomicWrite(motionFile,t=>SecureFiles.WriteTextNew(t,ribbon.MotionEnabled?"on":"off"));}catch{MessageBox.Show(this,"动效已切换，本次设置无法保存。");}};
   holidayBar.Controls.Add(motionButton,1,0);main.Controls.Add(holidayBar,0,0);
   var header=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=2,BackColor=Color.FromArgb(253,252,248),Padding=new Padding(23,11,19,11),Margin=new Padding(0)};header.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));header.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-  var hb=Theme.Label("技能工作台",15,true);hb.Anchor=AnchorStyles.Left;header.Controls.Add(hb,0,0);
-  var topActions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Anchor=AnchorStyles.Right,FlowDirection=FlowDirection.LeftToRight};topActions.Controls.Add(Theme.Button("批量导入技能包",(o,e)=>ImportSkills(),true));topActions.Controls.Add(Theme.Button("导入文件夹",(o,e)=>ImportFolder()));topActions.Controls.Add(Theme.Button("批量管理",(o,e)=>BatchManage()));topActions.Controls.Add(Theme.Button("＋ 新建技能包",(o,e)=>EditSkill(null),true,true));header.Controls.Add(topActions,1,0);main.Controls.Add(header,0,1);
-  var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(25,19,19,15)};main.Controls.Add(scroll,0,2);
-  var layout=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=5,BackColor=Theme.Paper,Margin=new Padding(0)};
-  var intro=new Panel{Dock=DockStyle.Top,Height=86};title=Theme.Label("全部技能",25,true);title.Location=new Point(0,2);intro.Controls.Add(title);subtitle=Theme.Label("你的技能、效果图和版本记录，都在这里。",11,false,Theme.Muted);subtitle.Location=new Point(1,49);intro.Controls.Add(subtitle);layout.Controls.Add(intro,0,0);
-  categoryPanel=new Panel{Dock=DockStyle.Top,Height=120,Margin=new Padding(0,0,0,14)};
-  var catHead=Theme.Label("技能分类",13,true);catHead.Dock=DockStyle.Top;catHead.Height=28;categoryPanel.Controls.Add(catHead);
-  categoryCards=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=true,AutoScroll=true,Padding=new Padding(0,8,0,0)};categoryPanel.Controls.Add(categoryCards);categoryCards.BringToFront();layout.Controls.Add(categoryPanel,0,1);
-  var toolbar=new TableLayoutPanel{Dock=DockStyle.Top,Height=60,ColumnCount=5,Padding=new Padding(0,4,0,5)};toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,170));
-  toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,122));toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,122));toolbar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));count=Theme.Label("技能包",13,true);count.Anchor=AnchorStyles.Left;toolbar.Controls.Add(count,0,0);
-  search=Theme.Text();search.AccessibleName="搜索技能名称、内容、标签";search.Margin=new Padding(2,8,8,8);search.TextChanged+=(o,e)=>{page=0;RenderCards();};toolbar.Controls.Add(search,1,0);var tip=new ToolTip();tip.SetToolTip(search,"搜索技能名称、内容、备注、标签");
-  sort=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Font=Theme.Font(10),Dock=DockStyle.Fill,Margin=new Padding(2,8,5,8)};sort.Items.AddRange(new[]{"最新更新","名称排序","最新创建","使用最多","评分最高"});sort.SelectedIndex=0;sort.SelectedIndexChanged+=(o,e)=>{page=0;RenderCards();};toolbar.Controls.Add(sort,3,0);
-  qualityFilter=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Font=Theme.Font(10),Dock=DockStyle.Fill,Margin=new Padding(2,8,5,8)};qualityFilter.Items.AddRange(new[]{"全部状态","待测试","已验证","待优化"});qualityFilter.SelectedIndex=0;qualityFilter.SelectedIndexChanged+=(o,e)=>{page=0;RenderCards();};toolbar.Controls.Add(qualityFilter,2,0);
-  var clear=Theme.Button("清空搜索",(o,e)=>search.Clear());clear.Anchor=AnchorStyles.Right;toolbar.Controls.Add(clear,4,0);layout.Controls.Add(toolbar,0,2);
-  cards=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=true,FlowDirection=FlowDirection.LeftToRight,Margin=new Padding(0),Padding=new Padding(0,2,0,8),BackColor=Theme.Paper};layout.Controls.Add(cards,0,3);
-  var pager=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=false};pagePrev=Theme.Button("上一页",(o,e)=>{page=Math.Max(0,page-1);RenderCards();});pageNext=Theme.Button("下一页",(o,e)=>{page++;RenderCards();});pageLabel=Theme.Label("第 1 页",10,false,Theme.Muted);pager.Controls.Add(pagePrev);pager.Controls.Add(pageLabel);pager.Controls.Add(pageNext);layout.Controls.Add(pager,0,4);
+  var hb=Theme.Label("技能工作台",13,true);hb.Anchor=AnchorStyles.Left;header.Controls.Add(hb,0,0);
+  var topActions=new FlowLayoutPanel{AutoSize=true,WrapContents=false,Anchor=AnchorStyles.Right,FlowDirection=FlowDirection.LeftToRight};topActions.Controls.Add(Theme.Button("批量导入",(o,e)=>ImportSkills(),true));topActions.Controls.Add(Theme.Button("导入文件夹",(o,e)=>ImportFolder()));topActions.Controls.Add(Theme.Button("批量管理",(o,e)=>BatchManage()));topActions.Controls.Add(Theme.Button("＋ 新建",(o,e)=>EditSkill(null),true,true));header.Controls.Add(topActions,1,0);main.Controls.Add(header,0,1);
+  // Fixed search and filters, independent from the scrolling card area.
+  var tool=new TableLayoutPanel{Dock=DockStyle.Fill,RowCount=2,ColumnCount=1,Padding=new Padding(18,6,18,6),Margin=new Padding(0),BackColor=Color.FromArgb(253,252,248)};
+  tool.RowStyles.Add(new RowStyle(SizeType.Percent,50));tool.RowStyles.Add(new RowStyle(SizeType.Percent,50));
+  var first=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,Margin=new Padding(0),RowCount=1};first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,64));first.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,124));first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));first.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,78));
+  var sl=Theme.Label("搜索",11,true);sl.Anchor=AnchorStyles.Left;first.Controls.Add(sl,0,0);
+  search=Theme.Text();search.AccessibleName="搜索技能名称、正文、标签";search.Margin=new Padding(0,7,8,6);search.TextChanged+=(o,e)=>FilterChanged();first.Controls.Add(search,1,0);hints.SetToolTip(search,"输入关键词；空格分隔多个词。 Ctrl+F");
+  sort=FilterBox(new[]{"最新更新","名称排序","最新创建","使用最多","评分最高","最近使用"});first.Controls.Add(sort,2,0);
+  qualityFilter=FilterBox(new[]{"全部状态","待测试","已验证","待优化"});first.Controls.Add(qualityFilter,3,0);
+  var reset=Theme.Button("重置",(o,e)=>{ResetFilters(true);});reset.Dock=DockStyle.Fill;reset.AutoSize=false;first.Controls.Add(reset,4,0);tool.Controls.Add(first,0,0);
+  var second=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=5,RowCount=1,Margin=new Padding(0)};second.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,28));second.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,32));second.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,22));second.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,18));second.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,96));
+  prefixFilter=FilterBox(new[]{"全部前缀"});second.Controls.Add(prefixFilter,0,0);
+  topicFilter=FilterBox(new[]{"全部主题"});second.Controls.Add(topicFilter,1,0);
+  viewMode=FilterBox(new[]{"简洁卡片","图片卡片","紧凑列表"});second.Controls.Add(viewMode,2,0);hints.SetToolTip(viewMode,"选择三种浏览模式");
+  columnMode=FilterBox(new[]{"自动列数","4 列","5 列","6 列"});second.Controls.Add(columnMode,3,0);hints.SetToolTip(columnMode,"屏幕宽度不足时自动减少列数");
+  count=Theme.Label("技能包",10,true);count.Anchor=AnchorStyles.Right;second.Controls.Add(count,4,0);tool.Controls.Add(second,0,1);main.Controls.Add(tool,0,2);
+  var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true,Padding=new Padding(18,10,18,12)};cardScroll=scroll;main.Controls.Add(scroll,0,3);
+  var layout=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=4,BackColor=Theme.Paper,Margin=new Padding(0),Padding=new Padding(0)};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));for(int i=0;i<4;i++)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));cardLayout=layout;
+  var intro=new Panel{Dock=DockStyle.Top,Height=57,Margin=new Padding(0,0,0,6)};title=Theme.Label("全部技能",20,true);title.Location=new Point(0,0);intro.Controls.Add(title);subtitle=Theme.Label("",10,false,Theme.Muted);subtitle.Location=new Point(1,32);intro.Controls.Add(subtitle);layout.Controls.Add(intro,0,0);
+  categoryPanel=new Panel{Dock=DockStyle.Top,Height=42,Margin=new Padding(0,0,0,8)};
+  categoryCards=new FlowLayoutPanel{Dock=DockStyle.Fill,WrapContents=false,AutoScroll=false};categoryPanel.Controls.Add(categoryCards);layout.Controls.Add(categoryPanel,0,1);
+  cards=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=true,FlowDirection=FlowDirection.LeftToRight,Margin=new Padding(0),Padding=new Padding(0,2,0,8),BackColor=Theme.Paper};layout.Controls.Add(cards,0,2);
+  var pager=new FlowLayoutPanel{Dock=DockStyle.Top,AutoSize=true,FlowDirection=FlowDirection.LeftToRight,WrapContents=false};pagePrev=Theme.Button("上一页",(o,e)=>{page=Math.Max(0,page-1);cardScroll.AutoScrollPosition=new Point(0,0);RenderCards();});pageNext=Theme.Button("下一页",(o,e)=>{page++;cardScroll.AutoScrollPosition=new Point(0,0);RenderCards();});pageLabel=Theme.Label("第 1 页",10,false,Theme.Muted);pager.Controls.Add(pagePrev);pager.Controls.Add(pageLabel);pager.Controls.Add(pageNext);layout.Controls.Add(pager,0,3);
   scroll.Controls.Add(layout);AllowDrop=true;cards.AllowDrop=true;scroll.AllowDrop=true;foreach(Control target in new Control[]{this,cards,scroll}){target.DragEnter+=(o,e)=>{if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;};target.DragDrop+=(o,e)=>{var paths=e.Data.GetData(DataFormats.FileDrop) as string[];if(paths!=null)PreviewImport(ExpandPaths(paths));};}
   KeyPreview=true;KeyDown+=(o,e)=>{if(e.Control&&e.KeyCode==Keys.F){search.Focus();search.SelectAll();e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.I){ImportSkills();e.SuppressKeyPress=true;}else if(e.Control&&e.KeyCode==Keys.N){EditSkill(null);e.SuppressKeyPress=true;}};
-  scroll.Resize+=(o,e)=>{layout.Width=Math.Max(700,scroll.ClientSize.Width-44);cards.Width=layout.Width;};
-  var foot=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(238,241,232)};var ft=Theme.Label("  本地离线 · 拖入文件导入 · Ctrl+F 搜索 · Ctrl+I 导入 · Ctrl+N 新建",9,false,Theme.Muted);ft.Location=new Point(14,3);foot.Controls.Add(ft);main.Controls.Add(foot,0,3);
+  refreshTimer=new System.Windows.Forms.Timer{Interval=160};refreshTimer.Tick+=(o,e)=>{refreshTimer.Stop();RenderCards();};scroll.Resize+=(o,e)=>{if(refreshTimer!=null){refreshTimer.Stop();refreshTimer.Start();}};FormClosed+=(o,e)=>{refreshTimer.Stop();refreshTimer.Dispose();refreshTimer=null;hints.Dispose();};
+  var foot=new Panel{Dock=DockStyle.Fill,BackColor=Color.FromArgb(238,241,232)};var ft=Theme.Label("  本地离线 · 拖入文件导入 · Ctrl+F 搜索 · Ctrl+I 导入 · Ctrl+N 新建",9,false,Theme.Muted);ft.Location=new Point(14,3);foot.Controls.Add(ft);main.Controls.Add(foot,0,4);
  }
  void ClearControls(Control container){while(container.Controls.Count>0){var c=container.Controls[0];container.Controls.RemoveAt(0);DisposeImages(c);c.Dispose();}}
  void DisposeImages(Control c){foreach(Control x in c.Controls)DisposeImages(x);var p=c as PictureBox;if(p!=null&&p.Image!=null){var im=p.Image;p.Image=null;im.Dispose();}}
  public void Render(){
   if(rendering)return;rendering=true;nav.SuspendLayout();categoryCards.SuspendLayout();
-  ClearControls(nav);var l=Theme.Label("工作台",9,true,Color.FromArgb(172,201,183));l.Margin=new Padding(12,8,0,5);nav.Controls.Add(l);nav.Controls.Add(NavButton("全部技能   "+Data.skills.Count,"all"));nav.Controls.Add(NavButton("我的收藏   "+Data.skills.Count(s=>s.favorite),"fav"));nav.Controls.Add(NavButton("最近更新","recent"));nav.Controls.Add(NavButton("最近使用","used"));
+  ClearControls(nav);var l=Theme.Label("工作台",9,true,Color.FromArgb(172,201,183));l.Margin=new Padding(12,8,0,5);nav.Controls.Add(l);nav.Controls.Add(NavButton("全部技能   "+Data.skills.Count,"all"));nav.Controls.Add(NavButton("置顶常用   "+Data.skills.Count(s=>s.pinned),"pin"));nav.Controls.Add(NavButton("我的收藏   "+Data.skills.Count(s=>s.favorite),"fav"));nav.Controls.Add(NavButton("最近更新","recent"));nav.Controls.Add(NavButton("最近使用","used"));
   l=Theme.Label("技能分类",9,true,Color.FromArgb(172,201,183));l.Margin=new Padding(12,19,0,4);nav.Controls.Add(l);
   foreach(var c in Data.categories)nav.Controls.Add(NavButton(c.name+"   "+Data.skills.Count(s=>s.category==c.id),c.id));
-  var add=Theme.Button("＋ 新建分类",(o,e)=>EditCategory(null));add.Width=226;add.BackColor=Theme.Pine;add.ForeColor=Color.White;add.FlatAppearance.BorderSize=0;nav.Controls.Add(add);
-  var active=Cat(view);if(view!="all"&&view!="recent"&&view!="fav"&&view!="used"&&active==null)view="all";
-  title.Text=view=="all"?"全部技能":view=="fav"?"我的收藏":view=="recent"?"最近更新":view=="used"?"最近使用":active.name;
-  subtitle.Text=view=="all"?"集中管理你的技能预设、完整指令和制作效果图。":view=="fav"?"常用的技能包，随时打开。":view=="recent"?"按最后修改时间查看技能包。":view=="used"?"最近复制使用的技能预设。":"此分类的技能预设与效果图片";
-  categoryPanel.Visible=view=="all"||active!=null;ClearControls(categoryCards);
-  if(view=="all"){foreach(var c in Data.categories){var cc=c;var b=Theme.Button(c.name+"   "+Data.skills.Count(s=>s.category==c.id),(o,e)=>{view=cc.id;page=0;search.Clear();Render();});b.Width=Math.Max(155,Math.Min(235,c.name.Length*18+64));b.Height=52;var tone=Theme.CategoryColor(c);b.ForeColor=tone;b.BackColor=Color.FromArgb((tone.R+255*5)/6,(tone.G+255*5)/6,(tone.B+255*5)/6);b.FlatAppearance.BorderColor=Color.FromArgb((tone.R+255*3)/4,(tone.G+255*3)/4,(tone.B+255*3)/4);b.Font=Theme.Font(11,true);categoryCards.Controls.Add(b);}}else if(active!=null){categoryCards.Controls.Add(Theme.Button("编辑分类",(o,e)=>EditCategory(active)));categoryCards.Controls.Add(Theme.Button("删除空分类",(o,e)=>DeleteCategory(active))); }
+  var add=Theme.Button("＋ 新建分类",(o,e)=>EditCategory(null));add.Width=Math.Max(160,nav.ClientSize.Width-20);add.BackColor=Theme.Pine;add.ForeColor=Color.White;add.FlatAppearance.BorderSize=0;nav.Controls.Add(add);
+  var active=Cat(view);if(view!="all"&&view!="pin"&&view!="recent"&&view!="fav"&&view!="used"&&active==null)view="all";
+  title.Text=view=="all"?"全部技能":view=="pin"?"置顶常用":view=="fav"?"我的收藏":view=="recent"?"最近更新":view=="used"?"最近使用":active.name;
+  subtitle.Text=view=="all"?"全部 "+Data.skills.Count+" 个技能 · 通过前缀和主题快速查找。":view=="pin"?"把高频使用的技能放在这里。":view=="fav"?"常用的技能包，随时打开。":view=="recent"?"按最后修改时间查看技能包。":view=="used"?"最近复制使用的技能预设。":"此分类的技能预设与效果图片";
+  categoryPanel.Visible=active!=null;ClearControls(categoryCards);
+  if(active!=null){categoryCards.Controls.Add(Theme.Button("编辑分类",(o,e)=>EditCategory(active)));categoryCards.Controls.Add(Theme.Button("删除空分类",(o,e)=>DeleteCategory(active)));}
+  UpdateFilters();
   nav.ResumeLayout();categoryCards.ResumeLayout();rendering=false;RenderCards();
  }
+ ComboBox FilterBox(string[] values){
+  var box=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Font=Theme.Font(10),Dock=DockStyle.Fill,Margin=new Padding(2,7,6,5)};
+  box.Items.AddRange(values);box.SelectedIndex=0;box.SelectedIndexChanged+=(o,e)=>FilterChanged();return box;
+ }
+ void FilterChanged(){if(filtersUpdating||rendering||cards==null)return;page=0;if(cardScroll!=null)cardScroll.AutoScrollPosition=new Point(0,0);if(refreshTimer!=null){refreshTimer.Stop();refreshTimer.Start();}else RenderCards();}
+ void ResetFilters(bool refresh){filtersUpdating=true;try{search.Clear();foreach(var box in new[]{prefixFilter,topicFilter,qualityFilter})if(box!=null&&box.Items.Count>0)box.SelectedIndex=0;}finally{filtersUpdating=false;}page=0;if(refresh)RenderCards();}
+ internal static string PrefixOf(string name){var m=Regex.Match(name??"",@"^[A-Za-z]{1,12}(?=[^A-Za-z]|$)");return m.Success?m.Value.ToUpperInvariant():"无前缀";}
+ static readonly string[][] Themes=new[]{new[]{"人物与IP","人物","口播","真人","IP"},new[]{"教会舞台","舞台","教会","敬拜","讲道"},new[]{"天使系列","天使"},new[]{"生活与扩场景","生活","扩场景","扩充","职业"},new[]{"祷告","祷告"},new[]{"灾难场景","灾难","地狱","血月"},new[]{"风景与天气","风景","天气","暴雪"},new[]{"封面与设计","封面","设计","花艺","钩织","作图"},new[]{"综合与导演","总包","导演","分镜","九宫格","翻版"}};
+ static string[] SkillTags(Skill s){return Regex.Split(s.tags??"",@"[\s,，;；、]+").Where(t=>t.Length>0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();}
+ internal static bool MatchesTopic(Skill s,string topic){
+  if(String.IsNullOrEmpty(topic)||topic=="全部主题")return true;
+  if(SkillTags(s).Any(t=>String.Equals(t,topic,StringComparison.OrdinalIgnoreCase)))return true;
+  var rule=Themes.FirstOrDefault(t=>t[0]==topic);return rule!=null&&rule.Skip(1).Any(t=>(s.name+" "+s.tags).IndexOf(t,StringComparison.OrdinalIgnoreCase)>=0);
+ }
+ void UpdateFilters(){
+  if(prefixFilter==null||topicFilter==null)return;filtersUpdating=true;
+  try{
+   var scope=Data.skills.Where(s=>Cat(view)==null||s.category==view).ToList();
+   FillFilter(prefixFilter,"全部前缀",scope.Select(s=>PrefixOf(s.name)).Distinct().OrderBy(t=>t));
+   FillFilter(topicFilter,"全部主题",Themes.Where(t=>scope.Any(s=>MatchesTopic(s,t[0]))).Select(t=>t[0]).Concat(scope.SelectMany(SkillTags)).Distinct());
+  }finally{filtersUpdating=false;}
+ }
+ void FillFilter(ComboBox box,string all,IEnumerable<string> values){string previous=box.Text;box.Items.Clear();box.Items.Add(all);foreach(string v in values)if(v!=all)box.Items.Add(v);int idx=box.Items.IndexOf(previous);box.SelectedIndex=idx>=0?idx:0;}
  List<Skill> CurrentSkills(){
   string q=search==null?"":search.Text.Trim();string filter=qualityFilter==null||qualityFilter.SelectedIndex<=0?"":qualityFilter.Text;
-  IEnumerable<Skill> ss=Data.skills.Where(s=>(view=="all"||view=="recent"||view=="used"&&!String.IsNullOrEmpty(s.lastUsed)||view=="fav"&&s.favorite||s.category==view)&&(filter==""||Quality(s)==filter)&&((s.name+" "+s.content+" "+s.notes+" "+s.tags+" "+s.version+" "+s.cloud).IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0));
-  if(view=="used")return ss.OrderByDescending(x=>x.lastUsed).ToList();
+  string pref=prefixFilter==null||prefixFilter.SelectedIndex<=0?"":prefixFilter.Text,topic=topicFilter==null||topicFilter.SelectedIndex<=0?"":topicFilter.Text;
+  var words=Regex.Split(q,@"\s+").Where(t=>t.Length>0).ToArray();
+  IEnumerable<Skill> ss=Data.skills.Where(s=>(view=="all"||view=="recent"||view=="pin"&&s.pinned||view=="used"&&!String.IsNullOrEmpty(s.lastUsed)||view=="fav"&&s.favorite||s.category==view)&&(filter==""||Quality(s)==filter)&&(pref==""||PrefixOf(s.name)==pref)&&MatchesTopic(s,topic)&&words.All(w=>(s.name+" "+s.content+" "+s.notes+" "+s.tags+" "+s.version+" "+s.cloud).IndexOf(w,StringComparison.OrdinalIgnoreCase)>=0));
   int order=sort==null?0:sort.SelectedIndex;
-  return (view=="recent"||order==0?ss.OrderByDescending(x=>x.updated):order==1?ss.OrderBy(x=>x.name):order==2?ss.OrderByDescending(x=>x.created):order==3?ss.OrderByDescending(x=>x.useCount):ss.OrderByDescending(x=>x.rating)).ToList();
+  var ordered=ss.OrderByDescending(x=>x.pinned);
+  if(view=="used"||order==5)return ordered.ThenByDescending(x=>x.lastUsed).ToList();
+  return (view=="recent"||order==0?ordered.ThenByDescending(x=>x.updated):order==1?ordered.ThenBy(x=>x.name):order==2?ordered.ThenByDescending(x=>x.created):order==3?ordered.ThenByDescending(x=>x.useCount):ordered.ThenByDescending(x=>x.rating)).ToList();
  }
+ internal static int GridColumns(int width,int mode,int preferred){if(mode==2)return 1;int max=preferred>0?preferred:(mode==1?4:5);return Math.Max(1,Math.Min(max,width/(mode==1?304:270)));}
  void RenderCards(){
   if(cards==null||rendering)return;cards.SuspendLayout();ClearControls(cards);
-  var list=CurrentSkills();int pages=Math.Max(1,(list.Count+PerPage-1)/PerPage);page=Math.Max(0,Math.Min(page,pages-1));
-  count.Text="技能包 · "+list.Count;
-  if(list.Count==0){var empty=new Panel{BackColor=Color.White,Width=Math.Max(600,cards.Width-15),Height=225,Margin=new Padding(0,5,0,0)};var txt=Theme.Label("暂无符合条件的技能包",17,true);txt.Location=new Point(26,34);empty.Controls.Add(txt);var desc=Theme.Label("可直接拖入 ZIP / MD / TXT，或者点击批量导入。",11,false,Theme.Muted);desc.Location=new Point(27,78);empty.Controls.Add(desc);var b=Theme.Button("批量导入技能包",(o,e)=>ImportSkills(),true,true);b.Location=new Point(22,120);empty.Controls.Add(b);cards.Controls.Add(empty);}
-  foreach(var skill in list.Skip(page*PerPage).Take(PerPage))cards.Controls.Add(MakeCard(skill));cards.ResumeLayout();
-  if(pageLabel!=null){pageLabel.Text="第 "+(page+1)+" / "+pages+" 页";pagePrev.Enabled=page>0;pageNext.Enabled=page<pages-1;}
+  try{
+   var list=CurrentSkills();int per=PageSize,pages=Math.Max(1,(list.Count+per-1)/per);page=Math.Max(0,Math.Min(page,pages-1));count.Text=list.Count+" 个技能";
+   int mode=viewMode.SelectedIndex,available=Math.Max(235,cardScroll.Width-cardScroll.Padding.Horizontal-SystemInformation.VerticalScrollBarWidth-8);
+   cardLayout.MaximumSize=new Size(available,0);cardLayout.Width=available;cards.MaximumSize=new Size(available,0);cards.Width=available;
+   int pref=columnMode.SelectedIndex>0?columnMode.SelectedIndex+3:0,cols=GridColumns(available,mode,pref),width=(available-12*cols)/cols;
+   if(list.Count==0){var empty=new Panel{BackColor=Color.White,Width=Math.Max(220,available-12),Height=130,Margin=new Padding(0,5,0,0)};var txt=Theme.Label("没有符合条件的技能",15,true);txt.Location=new Point(20,20);empty.Controls.Add(txt);var b=Theme.Button("重置筛选",(o,e)=>ResetFilters(true));b.Location=new Point(15,65);empty.Controls.Add(b);cards.Controls.Add(empty);}
+   foreach(var skill in list.Skip(page*per).Take(per))cards.Controls.Add(MakeCard(skill,width,mode));
+   if(pageLabel!=null){pageLabel.Text="第 "+(page+1)+" / "+pages+" 页";pagePrev.Enabled=page>0;pageNext.Enabled=page<pages-1;}
+  }finally{cards.ResumeLayout();}
  }
- Control MakeCard(Skill s){
-  var c=Cat(s.category);var card=new Panel{Width=300,Height=360,Margin=new Padding(0,0,14,15),BackColor=Color.White};var rail=new Panel{Dock=DockStyle.Top,Height=4,BackColor=Theme.CategoryColor(c)};card.Controls.Add(rail);
-  var pic=new PictureBox{Location=new Point(0,4),Size=new Size(300,153),BackColor=Theme.Pale,SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};if(s.images.Count>0)pic.Image=Thumbnail(s.images[Math.Max(0,Math.Min(s.cover,s.images.Count-1))],300,153);pic.Click+=(o,e)=>Detail(s);card.Controls.Add(pic);
-  if(pic.Image==null){var ph=Theme.Label("效果图预览",12,true,Theme.Muted);ph.BackColor=Theme.Pale;ph.Location=new Point(101,64);ph.Click+=(o,e)=>Detail(s);card.Controls.Add(ph);ph.BringToFront();}
-  if(s.images.Count>0){var badge=Theme.Label(s.images.Count+" 张效果图",9,false,Color.White);badge.BackColor=Theme.Pine;badge.Location=new Point(10,130);card.Controls.Add(badge);badge.BringToFront();}
-  var tag=Theme.Label(c.name+"   "+s.version,10,true,Theme.CategoryColor(c));tag.Location=new Point(13,164);card.Controls.Add(tag);
-  var star=new Button{Text=s.favorite?"★":"☆",Size=new Size(34,30),Location=new Point(254,158),FlatStyle=FlatStyle.Flat,BackColor=Color.White,ForeColor=s.favorite?Theme.Gold:Theme.Muted,Font=Theme.Font(17),Cursor=Cursors.Hand};star.FlatAppearance.BorderSize=0;star.Click+=(o,e)=>{s.favorite=!s.favorite;Save();Render();};card.Controls.Add(star);
-  var name=Theme.Label(s.name,14,true);name.AutoSize=false;name.Size=new Size(274,45);name.Location=new Point(13,194);name.Click+=(o,e)=>Detail(s);card.Controls.Add(name);
-  var desc=Theme.Label(String.IsNullOrWhiteSpace(s.notes)?(s.content??""):s.notes,10,false,Theme.Muted);desc.AutoSize=false;desc.Size=new Size(273,39);desc.AutoEllipsis=true;desc.Location=new Point(13,239);card.Controls.Add(desc);
-  var date=Theme.Label(Quality(s)+"  ·  "+(s.rating>0?s.rating+"/10":"未评分")+"  ·  使用 "+s.useCount+" 次",9,false,Theme.Muted);date.Location=new Point(13,282);card.Controls.Add(date);
-  var open=Theme.Button("查看技能",(o,e)=>Detail(s),true);open.AutoSize=false;open.Size=new Size(94,31);open.Location=new Point(195,319);card.Controls.Add(open);var copy=Theme.Button("一键复制",(o,e)=>QuickCopy(s),true,true);copy.AutoSize=false;copy.Size=new Size(107,31);copy.Location=new Point(12,319);card.Controls.Add(copy);var quickEdit=Theme.Button("编辑",(o,e)=>EditSkill(s));quickEdit.AutoSize=false;quickEdit.Size=new Size(68,31);quickEdit.Location=new Point(124,319);card.Controls.Add(quickEdit);return card;
+ Button SmallButton(string text,int x,int y,int w,EventHandler action,bool primary=false){var b=Theme.Button(text,action,primary);b.AutoSize=false;b.Padding=new Padding(0);b.Margin=new Padding(0);b.Size=new Size(w,30);b.Location=new Point(x,y);return b;}
+ void SkillMenu(Control anchor,Skill s){
+  var menu=new ContextMenuStrip();menu.Items.Add(s.pinned?"取消置顶":"置顶常用",null,(o,e)=>{s.pinned=!s.pinned;if(!Save())s.pinned=!s.pinned;Render();});
+  menu.Items.Add("编辑 / 更新技能",null,(o,e)=>EditSkill(s));menu.Items.Add("下载技能包 ZIP",null,(o,e)=>ExportRevision(s));menu.Items.Add("查看详情 / 历史",null,(o,e)=>Detail(s));
+  menu.Closed+=(o,e)=>menu.Dispose();menu.Show(anchor,new Point(0,anchor.Height));
+ }
+ Control MakeCard(Skill s,int w,int mode){
+  var c=Cat(s.category);Color tone=Theme.CategoryColor(c);bool big=mode==1&&s.images.Count>0,list=mode==2;
+  int h=list?90:big?306:174;
+  var card=new RoundedSkillCard(tone){Width=w,Height=h,Margin=new Padding(0,0,12,12),BackColor=Theme.Paper};
+  int nameX=list?15:big?13:77,nameY=list?8:big?168:12,nameW=list?Math.Max(120,w-365):big?w-26:w-90;
+  if(!list){
+   int pw=big?w-24:50,ph=big?148:52;
+   var pic=new PictureBox{Location=new Point(big?12:13,big?10:15),Size=new Size(pw,ph),BackColor=Color.FromArgb((tone.R+255*7)/8,(tone.G+255*7)/8,(tone.B+255*7)/8),SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};
+   if(s.images.Count>0)pic.Image=Thumbnail(s.images[Math.Max(0,Math.Min(s.cover,s.images.Count-1))],pw,ph);
+   card.Controls.Add(pic);pic.Click+=(o,e)=>Detail(s);
+   if(pic.Image==null){var icon=Theme.Label(c==null?"技":c.mark,19,true,tone);icon.AutoSize=false;icon.TextAlign=ContentAlignment.MiddleCenter;icon.BackColor=pic.BackColor;icon.Bounds=pic.Bounds;icon.Cursor=Cursors.Hand;icon.Click+=(o,e)=>Detail(s);card.Controls.Add(icon);icon.BringToFront();}
+  }
+  var name=Theme.Label(s.name,list?12:11,true);name.AutoSize=false;name.Size=new Size(Math.Max(70,nameW),list?46:51);name.Location=new Point(nameX,nameY);name.AutoEllipsis=true;name.BackColor=Color.Transparent;for(float size=list?12:11;size>=9;size-=1){var f=Theme.Font(size,true);if(TextRenderer.MeasureText(s.name??"",f,name.Size,TextFormatFlags.WordBreak|TextFormatFlags.NoPadding).Height<=name.Height||size==9){name.Font=f;break;}f.Dispose();}name.Cursor=Cursors.Hand;name.Click+=(o,e)=>Detail(s);card.Controls.Add(name);hints.SetToolTip(name,s.name);
+  var star=SmallButton(s.favorite?"★":"☆",w-64,list?7:big?216:72,28,(o,e)=>{s.favorite=!s.favorite;if(!Save())s.favorite=!s.favorite;Render();});star.FlatAppearance.BorderSize=0;star.ForeColor=s.favorite?Theme.Gold:Theme.Muted;star.Font=Theme.Font(14,true);card.Controls.Add(star);hints.SetToolTip(star,"收藏");
+  var more=SmallButton("···",w-35,list?7:big?216:72,28,(o,e)=>SkillMenu((Control)o,s));more.FlatAppearance.BorderSize=0;more.Font=Theme.Font(13,true);card.Controls.Add(more);hints.SetToolTip(more,"置顶、编辑、导出和历史");
+  string tags=String.Join(" · ",SkillTags(s).Take(2).ToArray());
+  var meta=Theme.Label((s.pinned?"置顶 · ":"")+(c==null?"":c.name)+"  "+s.version,9,true,tone);meta.AutoSize=false;meta.BackColor=Color.Transparent;meta.AutoEllipsis=true;meta.Location=new Point(list?15:13,list?56:big?220:78);meta.Size=new Size(list?Math.Max(120,w-365):w-83,23);card.Controls.Add(meta);
+  var info=Theme.Label((tags.Length>0?tags+"  ·  ":"")+(s.images.Count>0?s.images.Count+" 图  ·  ":"")+s.files.Count+" 附件",9,false,Theme.Muted);info.AutoSize=false;info.BackColor=Color.Transparent;info.AutoEllipsis=true;info.Location=new Point(list?w-335:13,list?17:big?244:101);info.Size=new Size(list?130:w-25,22);card.Controls.Add(info);hints.SetToolTip(info,Quality(s)+" · 使用 "+s.useCount+" 次 · "+tags);
+  int btnY=list?50:h-39,openX=list?w-114:w-115,copyX=list?w-217:13,copyW=list?96:Math.Max(74,w-145);
+  card.Controls.Add(SmallButton("复制技能",copyX,btnY,copyW,(o,e)=>{if(QuickCopy(s))((Button)o).Text="已复制";}));
+  card.Controls.Add(SmallButton("查看详情",openX,btnY,102,(o,e)=>Detail(s),true));
+  return card;
  }
  void EditCategory(Category c){
   using(var d=new Form{Text=c==null?"新建分类":"编辑分类",StartPosition=FormStartPosition.CenterParent,Size=new Size(440,245),FormBorderStyle=FormBorderStyle.FixedDialog,MaximizeBox=false,MinimizeBox=false,BackColor=Theme.Paper}){
@@ -287,14 +420,14 @@ namespace RocketSkillDesk {
  void DeleteCategory(Category c){if(Data.categories.Count<=1){MessageBox.Show(this,"至少保留一个分类。");return;}if(Data.skills.Any(s=>s.category==c.id)){MessageBox.Show(this,"请先编辑技能包并移动到其他分类。");return;}if(MessageBox.Show(this,"删除空分类「"+c.name+"」？","确认",MessageBoxButtons.YesNo)==DialogResult.Yes){Data.categories.Remove(c);view="all";Save();Render();}}
  public void EditSkill(Skill original){
   var category=Cat(view)??Data.categories[0];var s=original==null?new Skill{id=NewId(),category=category.id,name="",version="v1.0",notes="",content="",tags="",created=Now(),updated=Now(),images=new List<Asset>(),files=new List<Asset>(),history=new List<Revision>()}:SnapshotSkill(original);
-  using(var ed=new Editor(this,s,original!=null)){if(ed.ShowDialog(this)==DialogResult.OK){if(original!=null){s.history.Insert(0,Snapshot(original));Data.skills[Data.skills.FindIndex(x=>x.id==s.id)]=s;}else Data.skills.Add(s);s.updated=Now();view=s.category;search.Clear();Save();Render();}}
+  using(var ed=new Editor(this,s,original!=null)){if(ed.ShowDialog(this)==DialogResult.OK){if(original!=null){s.history.Insert(0,Snapshot(original));Data.skills[Data.skills.FindIndex(x=>x.id==s.id)]=s;}else Data.skills.Add(s);s.updated=Now();view=s.category;ResetFilters(false);Save();Render();}}
  }
  void Detail(Skill s){
   using(var d=new DetailDialog(this,s)){var r=d.ShowDialog(this);if(r==DialogResult.Retry)EditSkill(s);else if(r==DialogResult.Abort&&MessageBox.Show(this,"删除此技能包和历史记录？建议先备份。","确认删除",MessageBoxButtons.YesNo)==DialogResult.Yes){Data.skills.RemoveAll(x=>x.id==s.id);Save();Render();}else Render();}
  }
  public void Copy(string s){try{if(!String.IsNullOrEmpty(s)){Clipboard.SetText(s);MessageBox.Show(this,"技能内容已复制。","火箭技能台");}else MessageBox.Show(this,"此技能没有文字内容。");}catch(Exception e){MessageBox.Show(this,e.Message);}}
- public void ExportSkill(Skill s){try{using(var d=new SaveFileDialog{Filter="技能说明 TXT|*.txt",FileName=SafeName(s.name)+"_"+SafeName(s.version)+".txt"}){if(d.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,tmp=>File.WriteAllText(tmp,"技能："+s.name+"\r\n版本："+s.version+"\r\n分类："+Cat(s.category).name+"\r\n\r\n"+s.content+"\r\n\r\n使用说明：\r\n"+s.notes,new UTF8Encoding(true)));}}}catch(Exception ex){MessageBox.Show(this,"导出失败："+ex.Message);}}
- public void ExportRevision(Revision v){
+ public void ExportSkill(Skill s){if(!ConfirmPlainExport())return;try{using(var d=new SaveFileDialog{Filter="技能说明 TXT|*.txt",FileName=SafeName(s.name)+"_"+SafeName(s.version)+".txt"}){if(d.ShowDialog(this)==DialogResult.OK){SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,tmp=>File.WriteAllText(tmp,"技能："+s.name+"\r\n版本："+s.version+"\r\n分类："+Cat(s.category).name+"\r\n\r\n"+s.content+"\r\n\r\n使用说明：\r\n"+s.notes,new UTF8Encoding(true)));}}}catch(Exception ex){MessageBox.Show(this,"导出失败："+ex.Message);}}
+ public void ExportRevision(Revision v){if(!ConfirmPlainExport())return;
   using(var dlg=new SaveFileDialog{Filter="技能预设包 ZIP|*.zip",FileName=SafeName(v.name)+"_"+SafeName(v.version)+".zip"}){
    if(dlg.ShowDialog(this)!=DialogResult.OK)return;
    try{
@@ -308,8 +441,8 @@ namespace RocketSkillDesk {
      WriteZipText(zip,"SKILL.md",v.content??"");
      WriteZipText(zip,"说明.txt","名称："+v.name+"\r\n版本："+v.version+"\r\n分类："+(Cat(v.category)==null?"":Cat(v.category).name)+"\r\n云端链接："+v.cloud+"\r\n更新："+v.updated+"\r\n\r\n"+v.notes);
      WriteZipText(zip,"版本信息.json",json.Serialize(new{v.name,v.version,v.tags,v.cloud,v.updated,v.quality,v.rating}));
-     int index=0;foreach(var a in v.images){string path=AssetPath(a);if(File.Exists(path))zip.CreateEntryFromFile(path,"效果图/"+(++index).ToString("D3")+"_"+SafeName(Path.GetFileName(a.name)),CompressionLevel.Optimal);}
-     index=0;foreach(var a in v.files){string path=AssetPath(a);if(File.Exists(path))zip.CreateEntryFromFile(path,"附件/"+(++index).ToString("D3")+"_"+SafeName(Path.GetFileName(a.name)),CompressionLevel.Optimal);}
+     int index=0;foreach(var a in v.images){string path=AssetPath(a);if(File.Exists(path))WriteAssetZip(zip,"效果图/"+(++index).ToString("D3")+"_"+SafeName(Path.GetFileName(a.name)),path);}
+     index=0;foreach(var a in v.files){string path=AssetPath(a);if(File.Exists(path))WriteAssetZip(zip,"附件/"+(++index).ToString("D3")+"_"+SafeName(Path.GetFileName(a.name)),path);}
     }
  }
  void WriteZipText(ZipArchive z,string path,string txt){using(var w=new StreamWriter(z.CreateEntry(path).Open(),new UTF8Encoding(false)))w.Write(txt??"");}
@@ -318,28 +451,35 @@ namespace RocketSkillDesk {
  public void OpenCloud(string url){if(!ValidWeb(url)){MessageBox.Show(this,"链接无效。");return;}try{var u=new Uri(url);if(MessageBox.Show(this,"即将打开外部网站：\r\n"+u.DnsSafeHost+"\r\n请确认这是你信任的网站。","外部链接",MessageBoxButtons.OKCancel)==DialogResult.OK)Process.Start(new ProcessStartInfo(u.AbsoluteUri){UseShellExecute=true});}catch(Exception e){MessageBox.Show(this,e.Message);}}
  public string NextVersion(string value){var m=Regex.Match(value??"","^(v?)([0-9]+)(?:\\.([0-9]+))?(?:\\.([0-9]+))?$",RegexOptions.IgnoreCase);if(!m.Success)return "v1.1";int n;if(m.Groups[4].Success&&Int32.TryParse(m.Groups[4].Value,out n)&&n<999999)return "v"+m.Groups[2].Value+"."+m.Groups[3].Value+"."+(n+1);if(m.Groups[3].Success&&Int32.TryParse(m.Groups[3].Value,out n)&&n<999999)return "v"+m.Groups[2].Value+"."+(n+1);return "v"+m.Groups[2].Value+".1";}
  bool IsText(string path){return new[]{".txt",".md",".markdown",".json",".yaml",".yml",".csv",".ini"}.Contains(Path.GetExtension(path).ToLowerInvariant());}
+ internal static bool SafeArchiveName(string value){
+  if(String.IsNullOrWhiteSpace(value)||value.Length>1024||value.Any(Char.IsControl)||value.IndexOf(':')>=0)return false;
+  string path=value.Replace('\\','/');if(path.StartsWith("/"))return false;
+  return path.Split('/').All(part=>part.Length>0&&part!="."&&part!="..");
+ }
  bool IsSafeArchiveAsset(string path){return IsImage(path)||IsText(path)||new[]{".pdf",".docx",".xlsx",".pptx"}.Contains(Path.GetExtension(path).ToLowerInvariant());}
  public Skill NewImported(string file,string catId){return new Skill{id=NewId(),category=catId,name=Path.GetFileNameWithoutExtension(file),version="v1.0",content="",notes="",tags="",cloud="",created=Now(),updated=Now(),images=new List<Asset>(),files=new List<Asset>(),history=new List<Revision>()};}
  public List<Asset> ReadPackage(Skill target,string file,bool replaceText){
   var created=new List<Asset>();var imgs=new List<Asset>();var attachments=new List<Asset>();var snippets=new List<KeyValuePair<string,string>>();
   try{
-   Asset original=AddAsset(file);created.Add(original);
+   using(var source=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.Read)){
+   Asset original=AddAssetStream(file,source);created.Add(original);source.Position=0;
    if(Path.GetExtension(file).Equals(".zip",StringComparison.OrdinalIgnoreCase)){
     attachments.Add(original);
-    using(var zip=ZipFile.OpenRead(AssetPath(original))){
+    using(var zip=new ZipArchive(source,ZipArchiveMode.Read,true)){
      if(zip.Entries.Count>SecureFiles.MaxEntries)throw new IOException("压缩包条目过多。");long total=0;int skipped=0,accepted=0;
      foreach(var en in zip.Entries){
-      if(String.IsNullOrEmpty(en.Name)||en.FullName.StartsWith("__MACOSX/")||!IsSafeArchiveAsset(en.Name)){skipped++;continue;}
+      if(!SafeArchiveName(en.FullName)||String.IsNullOrEmpty(en.Name)||en.FullName.StartsWith("__MACOSX/")||!IsSafeArchiveAsset(en.Name)){skipped++;continue;}
       if(++accepted>500||en.Length>25L*1024*1024||total+en.Length>200L*1024*1024){skipped++;continue;}
       total+=en.Length;string ext=SecureFiles.AssetExtension(en.Name);
       var asset=new Asset{name=en.FullName.Replace('\\','/'),path=NewId()+ext};string dest=AssetPath(asset);created.Add(asset);
-      using(var input=en.Open())using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None))SecureFiles.CopyBounded(input,output,25L*1024*1024,en.Length);
+      using(var input=en.Open())WriteProtected(dest,AssetContext(dest),output=>SecureFiles.CopyBounded(input,output,25L*1024*1024,en.Length));
       if(IsImage(en.Name))imgs.Add(asset);else attachments.Add(asset);
-      if(IsText(en.Name)&&en.Length<=512*1024)snippets.Add(new KeyValuePair<string,string>(asset.name,SecureFiles.ReadText(dest,512*1024)));
+      if(IsText(en.Name)&&en.Length<=512*1024)snippets.Add(new KeyValuePair<string,string>(asset.name,ReadProtectedText(dest,AssetContext(dest),512*1024)));
      }
      target.notes=(target.notes??"").Trim()+"\r\nZIP 导入："+Path.GetFileName(file)+"，识别 "+imgs.Count+" 张图、"+snippets.Count+" 个文本，跳过 "+skipped+" 个目录或不支持/超限条目。";
     }
-   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&new FileInfo(file).Length<=3L*1024*1024)snippets.Add(new KeyValuePair<string,string>(Path.GetFileName(file),SecureFiles.ReadText(file,3L*1024*1024)));}
+   }else if(IsImage(file)){imgs.Add(original);}else{attachments.Add(original);if(IsText(file)&&source.Length<=3L*1024*1024)snippets.Add(new KeyValuePair<string,string>(Path.GetFileName(file),ReadProtectedText(AssetPath(original),AssetContext(original),3L*1024*1024)));}
+   }
    if(snippets.Count>0){
     var ordered=snippets.OrderBy(k=>Path.GetFileName(k.Key).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase)?0:Path.GetFileName(k.Key).Equals("README.md",StringComparison.OrdinalIgnoreCase)?1:2).ThenBy(k=>k.Key).ToList();
     var primary=ordered.FirstOrDefault(k=>Path.GetFileName(k.Key).Equals("SKILL.md",StringComparison.OrdinalIgnoreCase));var texts=primary.Value!=null?new List<KeyValuePair<string,string>>{primary}:ordered.Where(k=>Path.GetFileName(k.Key)!="版本信息.json").ToList();var b=new StringBuilder();foreach(var kv in texts){if(b.Length+kv.Value.Length>3000000)break;if(texts.Count>1)b.Append("\r\n===== "+kv.Key+" =====\r\n");b.Append(kv.Value);b.Append("\r\n");}
@@ -401,10 +541,54 @@ namespace RocketSkillDesk {
   }
  }
  void ExportBatch(List<Skill> skills){
+  if(!ConfirmPlainExport())return;
   using(var dlg=new FolderBrowserDialog{Description="选择导出选中技能包的目标文件夹",ShowNewFolderButton=true}){if(dlg.ShowDialog(this)!=DialogResult.OK)return;int ok=0;var errors=new List<string>();foreach(var x in skills){try{string dest=Path.Combine(dlg.SelectedPath,SafeName(x.name)+"_"+SafeName(x.version)+".zip");int i=2;while(File.Exists(dest))dest=Path.Combine(dlg.SelectedPath,SafeName(x.name)+"_"+SafeName(x.version)+"_"+(i++)+".zip");SecureFiles.ValidateExport(Root,dest);SecureFiles.AtomicWrite(dest,temp=>WriteRevisionZip(x,temp));ok++;}catch(Exception ex){errors.Add(x.name+"："+ex.Message);}}MessageBox.Show(this,"已导出 "+ok+" 个技能包，失败 "+errors.Count+" 个。"+(errors.Count>0?"\r\n"+String.Join("\r\n",errors.Take(5)):""));}
  }
  public bool IsImage(string p){return new[]{".png",".jpg",".jpeg",".gif",".bmp",".tif",".tiff",".webp"}.Contains(Path.GetExtension(p).ToLowerInvariant());}
+ bool ConfirmPlainExport(){return Vault.Active==null||MessageBox.Show(this,"导出的文件将是明文，接收者不需要密码。确认导出？","明文导出提示",MessageBoxButtons.YesNo)==DialogResult.Yes;}
+ void SecurityMenu(){
+  bool generate=false,lockNow=false;using(var f=new Form{Text="安全与加密发布",StartPosition=FormStartPosition.CenterParent,Size=new Size(560,300),BackColor=Theme.Paper,Font=Theme.Font(10)}){
+   var p=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(18,12,12,8)};f.Controls.Add(p);
+   p.Controls.Add(Theme.Label(Vault.Active==null?"当前库：未加密":"当前库：已加密并解锁",17,true));
+   p.Controls.Add(Theme.Label("创建新发布包：下载无需密码，打开必须解锁。",11,false,Theme.Muted));
+   p.Controls.Add(Theme.Button("生成加密发布包",(o,e)=>{generate=true;f.DialogResult=DialogResult.OK;},true));
+   if(Vault.Active==null){p.Controls.Add(Theme.Button("旧版界面启动锁（不加密）",(o,e)=>PasswordGate.Settings(f,Root)));p.Controls.Add(Theme.Label("原库不覆盖。测试新包后再自行保管旧库。",10,false,Theme.Muted));}
+   else{p.Controls.Add(Theme.Button("立即退出并锁定",(o,e)=>{lockNow=true;f.DialogResult=DialogResult.OK;}));p.Controls.Add(Theme.Label("用新密码再次生成发布包，不会撤销旧包。",10,false,Theme.Muted));}
+   f.ShowDialog(this);
+  }
+  if(generate)CreateEncryptedRelease();else if(lockNow)Close();
+ }
+ void CreateEncryptedRelease(){
+  try{if(!Save())return;using(var d=new SaveFileDialog{FileName="火箭技能台_加密发布_"+DateTime.Now.ToString("yyyyMMdd_HHmm")+".zip",Filter="加密发布 ZIP|*.zip"}){
+   if(d.ShowDialog(this)!=DialogResult.OK)return;SecureFiles.ValidateExport(Root,d.FileName);
+   using(var v=Vault.PromptNew(this)){if(v==null)return;UseWaitCursor=true;try{ExportEncryptedRelease(d.FileName,v);}finally{UseWaitCursor=false;}}
+   MessageBox.Show(this,"加密发布包已生成。请解压到新文件夹并先测试密码及恢复密钥。仅分享这个新包；原库及旧版下载包没有被加密或删除。");
+  }}catch(Exception ex){MessageBox.Show(this,"生成加密包失败，原库未改动："+ex.Message);}
+ }
+ void ExportEncryptedRelease(string target,Vault destVault){
+  const string basePath="火箭技能台/",dataPath="火箭技能台/技能库数据/";
+  // Whitelist app files, never copy the original data directory or unrelated files.
+  string folder=AppDomain.CurrentDomain.BaseDirectory;
+  SecureFiles.AtomicWrite(target,temp=>{
+   using(var zip=ZipFile.Open(temp,ZipArchiveMode.Create)){
+    string[] appFiles={"RocketSkillDesk.cs","UpdateChecker.cs","HolidayRibbon.cs","Vault.cs","SecurityTests.cs","RocketSkillDesk.ico","launch.cmd","test-security.cmd","README.md","使用说明.txt"};
+    foreach(string name in appFiles){string f=Path.Combine(folder,name);if(!SecureFiles.ExistsNoLink(f))throw new IOException("缺少程序文件："+name);zip.CreateEntryFromFile(f,basePath+name,CompressionLevel.Optimal);}
+    WriteZipText(zip,dataPath+"vault.json",destVault.HeaderText());
+    WriteZipText(zip,basePath+"加密发布说明.txt","本发布包含加密技能库。完整解压，双击 launch.cmd。必须输入管理员发布密码或恢复密钥；明文导出将不受密码保护。需 .NET Framework 4.7.2 或更高。");
+    byte[] index=Encoding.UTF8.GetBytes(json.Serialize(Data));
+    try{using(var o=zip.CreateEntry(dataPath+"skills.json",CompressionLevel.NoCompression).Open())destVault.Seal(o,"index",s=>s.Write(index,0,index.Length));}finally{Array.Clear(index,0,index.Length);}
+    foreach(var a in AllAssets(Data).GroupBy(x=>x.path,StringComparer.OrdinalIgnoreCase).Select(g=>g.First())){
+     string f=AssetPath(a);if(f==null||!SecureFiles.ExistsNoLink(f))throw new IOException("附件缺失："+a.name);
+     using(var o=zip.CreateEntry(dataPath+"assets/"+a.path,CompressionLevel.NoCompression).Open())destVault.Seal(o,AssetContext(f),s=>CopyProtected(f,AssetContext(f),s,SecureFiles.MaxAsset));
+    }
+   }
+  });
+ }
+ void BackupEncrypted(){if(!Save())return;using(var d=new SaveFileDialog{FileName="火箭技能台_加密备份_"+DateTime.Now.ToString("yyyyMMdd_HHmm")+".zip",Filter="加密完整备份|*.zip"}){
+   if(d.ShowDialog(this)!=DialogResult.OK)return;try{SecureFiles.ValidateExport(Root,d.FileName);UseWaitCursor=true;ExportEncryptedRelease(d.FileName,Vault.Active);MessageBox.Show(this,"加密完整备份已生成。恢复时请解压到新文件夹并输入原密码。");}catch(Exception ex){MessageBox.Show(this,ex.Message);}finally{UseWaitCursor=false;}
+  }}
  void Backup(){
+  if(Vault.Active!=null){BackupEncrypted();return;}
   if(!Save())return;using(var d=new SaveFileDialog{FileName="火箭技能台备份_"+DateTime.Now.ToString("yyyyMMdd_HHmm")+".zip",Filter="技能库完整备份|*.zip"}){if(d.ShowDialog(this)!=DialogResult.OK)return;
    try{SecureFiles.ValidateExport(Root,d.FileName);SecureFiles.AtomicWrite(d.FileName,temp=>{
     using(var z=ZipFile.Open(temp,ZipArchiveMode.Create)){z.CreateEntryFromFile(DataPath,"skills.json",CompressionLevel.Optimal);foreach(var a in AllAssets(Data).GroupBy(x=>x.path,StringComparer.OrdinalIgnoreCase).Select(g=>g.First())){string path=AssetPath(a);if(path==null||!File.Exists(path))throw new IOException("附件缺失，无法生成完整备份："+a.name);z.CreateEntryFromFile(path,"assets/"+a.path,CompressionLevel.Optimal);}}
@@ -422,6 +606,7 @@ namespace RocketSkillDesk {
     if(new FileInfo(d.FileName).Length>SecureFiles.MaxRestore)throw new IOException("备份文件超过 20GB。");
     using(var z=ZipFile.OpenRead(d.FileName)){
      if(z.Entries.Count>SecureFiles.MaxEntries)throw new IOException("备份条目超过限制。");
+     if(z.Entries.Any(e=>e.FullName.Replace('\\','/').EndsWith("/vault.json",StringComparison.OrdinalIgnoreCase)||e.FullName.Equals("vault.json",StringComparison.OrdinalIgnoreCase)))throw new IOException("这是加密完整备份。请将整个ZIP解压到新文件夹，双击 launch.cmd 并输入原密码；不会替换当前库。");
      var entries=new Dictionary<string,ZipArchiveEntry>(StringComparer.OrdinalIgnoreCase);
      foreach(var e in z.Entries){string key=e.FullName.Replace('\\','/');if(key=="skills.json"||key.StartsWith("assets/",StringComparison.OrdinalIgnoreCase)&&SecureFiles.ValidAssetName(key.Substring(7))){if(entries.ContainsKey(key))throw new IOException("备份包含重复的索引或资产名称。");entries.Add(key,e);}}
      ZipArchiveEntry idx;if(!entries.TryGetValue("skills.json",out idx)||idx.Length>SecureFiles.MaxIndex)throw new IOException("缺少有效技能索引。");
@@ -430,7 +615,7 @@ namespace RocketSkillDesk {
      var all=AllAssets(incoming).ToList();var map=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);long total=0;
      foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){ZipArchiveEntry e;if(!entries.TryGetValue("assets/"+group.Key,out e))throw new IOException("备份缺少附件："+group.Key);
       if(e.Length>SecureFiles.MaxAsset||total>SecureFiles.MaxRestore-e.Length)throw new IOException("备份解压容量超过安全限制。");total+=e.Length;}
-     foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){var e=entries["assets/"+group.Key];var a=new Asset{name=group.First().name,path=NewId()+SecureFiles.AssetExtension(group.Key)};created.Add(a);string dest=AssetPath(a);using(var input=e.Open())using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None))SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,e.Length);map[group.Key]=a.path;}
+     foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){var e=entries["assets/"+group.Key];var a=new Asset{name=group.First().name,path=NewId()+SecureFiles.AssetExtension(group.Key)};created.Add(a);string dest=AssetPath(a);using(var input=e.Open())WriteProtected(dest,AssetContext(dest),output=>SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,e.Length));map[group.Key]=a.path;}
      foreach(var a in all)a.path=map[a.path];
     }
     Data=incoming;RenameLegacyDesignCategory(Data);EnsureStoryboard(Data);if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}OrderCategories(Data);if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
@@ -447,7 +632,7 @@ namespace RocketSkillDesk {
  static object[] Arr(object o){var a=o as object[];return a??new object[0];}
  static string Str(Dictionary<string,object> d,string key){return d.ContainsKey(key)?Convert.ToString(d[key]):"";}
  void ReadLegacyRevision(Revision r,Dictionary<string,object> x,List<Asset> created){r.name=Str(x,"name");r.category=Str(x,"category");r.version=Str(x,"version");r.content=Str(x,"content");r.notes=Str(x,"notes");r.tags=Str(x,"tags");r.quality=Str(x,"quality");r.cloud=Str(x,"cloud");r.updated=Now();r.cover=x.ContainsKey("cover")?Convert.ToInt32(x["cover"]):0;r.images=LegacyAssets(x,"images",created);r.files=LegacyAssets(x,"files",created);}
- List<Asset> LegacyAssets(Dictionary<string,object> d,string key,List<Asset> created){var list=new List<Asset>();if(!d.ContainsKey(key))return list;foreach(var v in Arr(d[key])){var a=(Dictionary<string,object>)v;string raw=Str(a,"data"),name=Str(a,"name");int i=raw.IndexOf(',');if(i<0||!raw.Substring(0,i).EndsWith(";base64"))continue;if(raw.Length>36L*1024*1024)throw new IOException("旧版单个附件超过 25MB。");var ext=SecureFiles.AssetExtension(name);string file=NewId()+ext;byte[] bytes=Convert.FromBase64String(raw.Substring(i+1));if(bytes.LongLength>25L*1024*1024)throw new IOException("旧版附件超过安全限制。");var asset=new Asset{name=Path.GetFileName(name),path=file};created.Add(asset);using(var fs=new FileStream(AssetPath(asset),FileMode.CreateNew,FileAccess.Write,FileShare.None))fs.Write(bytes,0,bytes.Length);list.Add(asset);}return list;}
+ List<Asset> LegacyAssets(Dictionary<string,object> d,string key,List<Asset> created){var list=new List<Asset>();if(!d.ContainsKey(key))return list;foreach(var v in Arr(d[key])){var a=(Dictionary<string,object>)v;string raw=Str(a,"data"),name=Str(a,"name");int i=raw.IndexOf(',');if(i<0||!raw.Substring(0,i).EndsWith(";base64"))continue;if(raw.Length>36L*1024*1024)throw new IOException("旧版单个附件超过 25MB。");var ext=SecureFiles.AssetExtension(name);string file=NewId()+ext;byte[] bytes=Convert.FromBase64String(raw.Substring(i+1));if(bytes.LongLength>25L*1024*1024)throw new IOException("旧版附件超过安全限制。");var asset=new Asset{name=Path.GetFileName(name),path=file};created.Add(asset);string dest=AssetPath(asset);WriteProtected(dest,AssetContext(dest),fs=>fs.Write(bytes,0,bytes.Length));Array.Clear(bytes,0,bytes.Length);list.Add(asset);}return list;}
  }
  class Editor:Form{
   Desk desk; Skill s; TextBox name,version,tags,content,notes,cloud;ComboBox category,quality;NumericUpDown rating;FlowLayoutPanel images,files;List<Asset> added=new List<Asset>();bool committed=false;
@@ -459,7 +644,7 @@ namespace RocketSkillDesk {
    var meta=new TableLayoutPanel{Dock=DockStyle.Top,Height=88,ColumnCount=3,RowCount=2};meta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,51));meta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,31));meta.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,18));meta.RowStyles.Add(new RowStyle(SizeType.Absolute,29));meta.RowStyles.Add(new RowStyle(SizeType.Absolute,38));meta.Controls.Add(Theme.Label("技能名称",11,true),0,0);meta.Controls.Add(Theme.Label("所属分类",11,true),1,0);meta.Controls.Add(Theme.Label("版本号",11,true),2,0);
    name=Theme.Text(s.name);meta.Controls.Add(name,0,1);category=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Fill,Font=Theme.Font(11)};foreach(var c in desk.Data.categories)category.Items.Add(c.name);category.SelectedIndex=Math.Max(0,desk.Data.categories.FindIndex(c=>c.id==s.category));meta.Controls.Add(category,1,1);version=Theme.Text(updating?desk.NextVersion(s.version):s.version);meta.Controls.Add(version,2,1);form.Controls.Add(meta);
    var testRow=new FlowLayoutPanel{Dock=DockStyle.Top,Height=48,WrapContents=false};testRow.Controls.Add(Theme.Label("技能状态",11,true));quality=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,Width=145,Font=Theme.Font(11)};quality.Items.AddRange(new[]{"待测试","已验证","待优化"});quality.SelectedIndex=Math.Max(0,quality.Items.IndexOf(s.quality??"待测试"));testRow.Controls.Add(quality);testRow.Controls.Add(Theme.Label("自评（0=未评分）",11,true));rating=new NumericUpDown{Minimum=0,Maximum=10,Value=Math.Max(0,Math.Min(s.rating,10)),Width=70,Font=Theme.Font(11)};testRow.Controls.Add(rating);form.Controls.Add(testRow);
-   form.Controls.Add(Theme.Label("标签（可选）",11,true));tags=Theme.Text(s.tags);tags.Height=33;tags.Dock=DockStyle.Top;form.Controls.Add(tags);
+   form.Controls.Add(Theme.Label("主题标签（用逗号分隔，可在主页筛选）",11,true));tags=Theme.Text(s.tags);tags.Height=33;tags.Dock=DockStyle.Top;form.Controls.Add(tags);
    form.Controls.Add(Theme.Label("云端链接（选填）",11,true));cloud=Theme.Text(s.cloud);cloud.Height=33;cloud.Dock=DockStyle.Top;form.Controls.Add(cloud);
    form.Controls.Add(Theme.Label("技能内容 / 完整预设指令",11,true));content=Theme.Text(s.content,true);content.Height=235;content.Dock=DockStyle.Top;form.Controls.Add(content);
    form.Controls.Add(Theme.Label("使用说明 / 更新记录",11,true));notes=Theme.Text(s.notes,true);notes.Height=95;notes.Dock=DockStyle.Top;form.Controls.Add(notes);
@@ -507,7 +692,7 @@ namespace RocketSkillDesk {
    lay.Controls.Add(Theme.Label("使用说明 / 更新记录",12,true));var notes=Theme.Text(v.notes,true);notes.ReadOnly=true;notes.Height=90;notes.Dock=DockStyle.Top;lay.Controls.Add(notes);
    var cap=Theme.Label("效果图预览  ·  "+v.images.Count+" 张  （点击放大）",12,true);lay.Controls.Add(cap);
    gallery=new FlowLayoutPanel{Dock=DockStyle.Top,AutoScroll=true,WrapContents=false,Height=210,Padding=new Padding(8),BackColor=Color.White};if(v.images.Count==0)gallery.Controls.Add(Theme.Label("暂无效果图",10,false,Theme.Muted));
-   foreach(var a in v.images){var tile=new Panel{Size=new Size(170,175),Margin=new Padding(2,0,10,0),BackColor=Theme.Pale};var p=new PictureBox{Size=new Size(170,145),Location=new Point(0,0),Image=desk.GetImage(a),SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};p.Click+=(o,e)=>desk.Preview(a);tile.Controls.Add(p);var l=Theme.Label(a.name,9,false,Theme.Muted);l.AutoSize=false;l.Size=new Size(163,24);l.AutoEllipsis=true;l.Location=new Point(4,149);tile.Controls.Add(l);gallery.Controls.Add(tile);}lay.Controls.Add(gallery);
+   foreach(var a in v.images){var tile=new Panel{Size=new Size(170,175),Margin=new Padding(2,0,10,0),BackColor=Theme.Pale};var p=new PictureBox{Size=new Size(170,145),Location=new Point(0,0),Image=desk.Thumbnail(a,170,145),SizeMode=PictureBoxSizeMode.Zoom,Cursor=Cursors.Hand};p.Click+=(o,e)=>desk.Preview(a);tile.Controls.Add(p);var l=Theme.Label(a.name,9,false,Theme.Muted);l.AutoSize=false;l.Size=new Size(163,24);l.AutoEllipsis=true;l.Location=new Point(4,149);tile.Controls.Add(l);gallery.Controls.Add(tile);}lay.Controls.Add(gallery);
    lay.Controls.Add(Theme.Label("技能附件",12,true));if(v.files.Count==0)lay.Controls.Add(Theme.Label("暂无附件",10,false,Theme.Muted));foreach(var a in v.files){var row=new FlowLayoutPanel{AutoSize=true,WrapContents=false};row.Controls.Add(Theme.Label(a.name,10));row.Controls.Add(Theme.Button("保存附件",(o,e)=>desk.DownloadAsset(a)));lay.Controls.Add(row);}
    if(Object.ReferenceEquals(v,s)){lay.Controls.Add(Theme.Label("历史版本  ·  "+s.history.Count+" 条",12,true));if(s.history.Count==0)lay.Controls.Add(Theme.Label("每次更新将自动保留旧版本。",10,false,Theme.Muted));foreach(var rev in s.history){var row=new FlowLayoutPanel{AutoSize=true,WrapContents=false};row.Controls.Add(Theme.Label(rev.version+"  ·  "+rev.updated,10));row.Controls.Add(Theme.Button("查看历史版本",(o,e)=>Build(rev)));row.Controls.Add(Theme.Button("对比当前版",(o,e)=>Compare(rev)));lay.Controls.Add(row);}}
    var foot=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,Padding=new Padding(9,10,9,5),BackColor=Color.White};shell.Controls.Add(foot,0,2);
