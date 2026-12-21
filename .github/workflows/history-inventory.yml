@@ -1,0 +1,74 @@
+name: Historical credential inventory
+on:
+  push:
+    branches: [validation/v1.4.5-history-audit]
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public repository history
+        shell: pwsh
+        run: |
+          git init
+          git remote add origin https://github.com/hiawfayi/sunshine123.git
+          git fetch --tags origin '+refs/heads/*:refs/remotes/origin/*'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Inspect historical objects without printing secret values
+        shell: pwsh
+        run: |
+          @'
+          import subprocess, re, io, zipfile, collections
+          def git(*args):
+              return subprocess.check_output(['git','-c','core.quotepath=false',*args])
+          patterns = {
+              'github-token': rb'\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b',
+              'api-key': rb'\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{24,}|AIza[A-Za-z0-9_-]{35}|(?:AKIA|ASIA)[A-Z0-9]{16})\b',
+              'private-key': rb'-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----',
+              'credential-url': rb'(?i)(?:https?|postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|amqp)://[^\s:/@"\x27]+:[^\s/@"\x27]+@',
+              'webhook': rb'https://(?:hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/)[^\s"\x27]+',
+              'credential-assignment': rb'(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret|password|passwd|secret[_-]?key)\s*[:=]\s*["\x27][^"\x27\r\n]{8,}["\x27]'
+          }
+          hits=collections.Counter()
+          def scan(blob):
+              for name,pattern in patterns.items():
+                  if re.search(pattern,blob): hits[name]+=1
+          paths=set(git('log','--all','--format=','--name-only').decode('utf-8','replace').splitlines())
+          sensitive=re.compile(r'(^|/)(\.env(?:\..*)?|app-lock\.dat|vault\.json|id_rsa|id_ed25519)$|\.(pfx|p12|key|pem|ppk|keystore|jks)$|(^|/)技能库数据/',re.I)
+          print('Historical sensitive path candidates:',sum(bool(sensitive.search(p)) and not p.endswith('.env.example') for p in paths))
+          objects=git('rev-list','--objects','--all').splitlines()
+          ids=[line.split(b' ',1)[0] for line in objects]
+          listing=subprocess.check_output(['git','cat-file','--batch-check'],input=b'\n'.join(ids)+b'\n')
+          blobs=0; text=0; archives=0; skipped=0; bad_archives=0; plaintext_data=0; sensitive_archive=0
+          for line in listing.splitlines():
+              oid,kind,size=line.split()
+              if kind!=b'blob':continue
+              blobs+=1
+              if int(size)>32*1024*1024:skipped+=1;continue
+              b=git('cat-file','blob',oid.decode('ascii'))
+              if b.startswith(b'PK\x03\x04'):
+                  archives+=1
+                  try:
+                      with zipfile.ZipFile(io.BytesIO(b)) as z:
+                          for e in z.infolist():
+                              if e.is_dir():continue
+                              name=e.filename.replace('\\','/')
+                              if sensitive.search(name) and not name.endswith('.env.example'):sensitive_archive+=1
+                              if '技能库数据/' in name and not name.endswith('/vault.json'):
+                                  with z.open(e) as f:
+                                      if f.read(4)!=b'RSV1':plaintext_data+=1
+                              if e.file_size<=2*1024*1024 and name.lower().endswith(('.cs','.cmd','.ps1','.js','.py','.md','.txt','.json','.yml','.yaml','.env','.xml','.html','.ini','.config')):
+                                  v=z.read(e)
+                                  if not v.startswith(b'RSV1'):scan(v)
+                  except Exception:bad_archives+=1
+              elif b'\x00' not in b[:4096]:
+                  text+=1;scan(b)
+          print('Commits:',git('rev-list','--count','--all').decode().strip())
+          print('Unique blobs:',blobs,'text scanned:',text,'ZIPs inspected:',archives,'large objects skipped:',skipped,'ZIP errors:',bad_archives)
+          print('Candidate sensitive member paths:',sensitive_archive,'non-RSV1 skill-data ZIP members:',plaintext_data)
+          print('Credential pattern candidates:',dict(hits))
+          '@ | Set-Content -Encoding UTF8 "$env:RUNNER_TEMP\audit-history.py"
+          python "$env:RUNNER_TEMP\audit-history.py"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
