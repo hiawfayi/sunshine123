@@ -1,0 +1,8 @@
+技能库数据/
+*.exe
+*.pdb
+*.tmp
+*.bak
+.env
+.env.*
+!.env.example
