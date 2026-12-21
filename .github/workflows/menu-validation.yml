@@ -1,0 +1,39 @@
+name: Windows menu regression
+on:
+  push:
+    branches: [validation/v1.4.4-menu]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - name: Fetch public source at exact commit
+        shell: pwsh
+        run: |
+          git init .
+          git remote add origin https://github.com/hiawfayi/sunshine123.git
+          git fetch --depth 1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile application and execute regression suite
+        shell: pwsh
+        run: |
+          $src = @('RocketSkillDesk.cs','UpdateChecker.cs','HolidayRibbon.cs','Vault.cs')
+          foreach ($arch in @('x64','x86')) {
+            $framework = if ($arch -eq 'x64') { 'Framework64' } else { 'Framework' }
+            $fw = Join-Path $env:WINDIR "Microsoft.NET/$framework/v4.0.30319"
+            $wpf = Join-Path $fw 'WPF'
+            if (!(Test-Path (Join-Path $wpf 'WindowsBase.dll'))) { $wpf = $fw }
+            $libs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.Xaml.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll')
+            $refs = @($libs | ForEach-Object { "/reference:$(Join-Path $fw $_)" })
+            $refs += @("/reference:$(Join-Path $wpf 'WindowsBase.dll')", "/reference:$(Join-Path $wpf 'PresentationCore.dll')")
+            & (Join-Path $fw 'csc.exe') /nologo /noconfig /codepage:65001 /target:winexe "/platform:$arch" "/out:app-$arch.exe" /win32icon:RocketSkillDesk.ico @refs @src
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & (Join-Path $fw 'csc.exe') /nologo /noconfig /codepage:65001 /target:exe /main:RocketSkillDesk.SecurityTests "/platform:$arch" "/out:test-$arch.exe" @refs @src SecurityTests.cs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & ".\test-$arch.exe"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
