@@ -15,7 +15,7 @@ namespace RocketSkillDesk {
  // One public GitHub API request per launch; optional manual checks (30-second result cache).
  // No authentication, automatic installation, or executable download.
  static class ReleaseCheck {
-  public const string CurrentVersion="1.3.7";
+  public const string CurrentVersion="1.3.8";
   public const int CacheSeconds=30;
   static readonly Regex RepoPattern=new Regex(@"\A([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9_.-]{1,100})\z",RegexOptions.CultureInvariant);
   static readonly Regex VersionPattern=new Regex(@"\A[vV]?[0-9]{1,19}(?:\.[0-9]{1,19}){0,7}\z",RegexOptions.CultureInvariant);

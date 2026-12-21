@@ -132,10 +132,10 @@ namespace RocketSkillDesk {
   Text="火箭技能台  v"+ReleaseCheck.CurrentVersion+"  ·  个人技能预设库"; Font=Theme.Font(10); BackColor=Theme.Paper; ForeColor=Theme.Ink;
   StartPosition=FormStartPosition.CenterScreen; MinimumSize=new Size(960,650); Size=new Size(1360,850); AutoScaleMode=AutoScaleMode.Dpi;
   Root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"技能库数据"); DataPath=Path.Combine(Root,"skills.json"); AssetsPath=Path.Combine(Root,"assets"); Directory.CreateDirectory(AssetsPath);SecureFiles.CheckDirectory(Root);SecureFiles.CheckDirectory(AssetsPath);
-  updates=new UpdateController(this);Data=LoadData(); BuildUI(); bool migrated=RenameLegacyDesignCategory(Data);if(EnsureStoryboard(Data))migrated=true; if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;migrated=true;} if(migrated&&!Save())throw new IOException("无法保存分类迁移，请检查磁盘或权限。"); Render();Shown+=(o,e)=>updates.Startup();
+  updates=new UpdateController(this);Data=LoadData(); BuildUI(); bool migrated=RenameLegacyDesignCategory(Data);if(EnsureStoryboard(Data))migrated=true; if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;migrated=true;} if(OrderCategories(Data))migrated=true; if(migrated&&!Save())throw new IOException("无法保存分类迁移，请检查磁盘或权限。"); Render();Shown+=(o,e)=>updates.Startup();
  }
  LibraryData DefaultData(){return new LibraryData{categories=new List<Category>{
- new Category{id="reel",name="Reel 技能",color="#26705C",mark="R"},new Category{id="speech",name="口播技能",color="#A43C4F",mark="口"},new Category{id="format",name="设计类技能",color="#BA8948",mark="设"},new Category{id="animation",name="动画技能",color="#92724E",mark="动"},new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"},new Category{id="other",name="其他技能",color="#637D75",mark="技"},new Category{id="work",name="实用工作",color="#8B5963",mark="工"}},skills=new List<Skill>()};}
+ new Category{id="speech",name="口播技能",color="#A43C4F",mark="口"},new Category{id="reel",name="Reel 技能",color="#26705C",mark="R"},new Category{id="format",name="设计类技能",color="#BA8948",mark="设"},new Category{id="animation",name="动画技能",color="#92724E",mark="动"},new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"},new Category{id="other",name="其他技能",color="#637D75",mark="技"},new Category{id="work",name="实用工作",color="#8B5963",mark="工"}},skills=new List<Skill>()};}
  LibraryData LoadData(){
   if(!SecureFiles.ExistsNoLink(DataPath))return DefaultData();
   try{var d=json.Deserialize<LibraryData>(SecureFiles.ReadText(DataPath,SecureFiles.MaxIndex)); Validate(d); return d;}
@@ -150,6 +150,15 @@ namespace RocketSkillDesk {
  IEnumerable<Asset> AllAssets(LibraryData d){return d.skills.SelectMany(x=>new Revision[]{x}.Concat(x.history??new List<Revision>())).SelectMany(r=>r.images.Concat(r.files));}
  internal static bool RenameLegacyDesignCategory(LibraryData d){bool changed=false;foreach(var c in d.categories){if(c.name=="形式化技能"){c.name="设计类技能";if(c.mark=="形")c.mark="设";changed=true;}}return changed;}
  internal static bool EnsureStoryboard(LibraryData d){if(d.categories.Any(c=>c.id=="storyboard"||c.name=="分镜技能"))return false;d.categories.Add(new Category{id="storyboard",name="分镜技能",color="#6D647D",mark="镜"});return true;}
+ internal static bool OrderCategories(LibraryData d){
+  var cats=d.categories;bool changed=false;
+  var speech=cats.FirstOrDefault(c=>c.name=="口播技能")??cats.FirstOrDefault(c=>c.id=="speech");
+  if(speech!=null&&cats.IndexOf(speech)>0){cats.Remove(speech);cats.Insert(0,speech);changed=true;}
+  var animation=cats.FirstOrDefault(c=>c.name=="动画技能")??cats.FirstOrDefault(c=>c.id=="animation");
+  var storyboard=cats.FirstOrDefault(c=>c.name=="分镜技能")??cats.FirstOrDefault(c=>c.id=="storyboard");
+  if(animation!=null&&storyboard!=null&&animation!=storyboard&&cats.IndexOf(storyboard)!=cats.IndexOf(animation)+1){cats.Remove(storyboard);cats.Insert(cats.IndexOf(animation)+1,storyboard);changed=true;}
+  return changed;
+ }
  void EnsureAnimation(LibraryData d){if(!d.categories.Any(c=>c.id=="animation"||c.name=="动画技能"))d.categories.Add(new Category{id="animation",name="动画技能",color="#92724E",mark="动"});}
  void Normalize(Revision s){if(String.IsNullOrEmpty(s.quality))s.quality="待测试";if(s.rating<0||s.rating>10)s.rating=0;if(s.images==null)s.images=new List<Asset>(); if(s.files==null)s.files=new List<Asset>(); if(s.version==null)s.version="v1.0";}
  public bool Save(){
@@ -424,7 +433,7 @@ namespace RocketSkillDesk {
      foreach(var group in all.GroupBy(a=>a.path,StringComparer.OrdinalIgnoreCase)){var e=entries["assets/"+group.Key];var a=new Asset{name=group.First().name,path=NewId()+SecureFiles.AssetExtension(group.Key)};created.Add(a);string dest=AssetPath(a);using(var input=e.Open())using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write,FileShare.None))SecureFiles.CopyBounded(input,output,SecureFiles.MaxAsset,e.Length);map[group.Key]=a.path;}
      foreach(var a in all)a.path=map[a.path];
     }
-    Data=incoming;RenameLegacyDesignCategory(Data);EnsureStoryboard(Data);if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
+    Data=incoming;RenameLegacyDesignCategory(Data);EnsureStoryboard(Data);if(Data.schemaVersion<130){EnsureAnimation(Data);Data.schemaVersion=130;}OrderCategories(Data);if(!Save())throw new IOException("无法保存恢复结果。");committed=true;created.Clear();view="all";Render();MessageBox.Show(this,"完整技能库已恢复。");
    }catch(Exception ex){if(committed){MessageBox.Show(this,"数据已恢复并保存，但界面刷新失败，请重新启动："+ex.Message);return;}Data=before;foreach(var a in created){try{File.Delete(AssetPath(a));}catch{}}Render();MessageBox.Show(this,"恢复失败；原技能库未被替换："+ex.Message);}
   }
  }
@@ -433,7 +442,7 @@ namespace RocketSkillDesk {
   var incoming=new LibraryData{categories=new List<Category>(),skills=new List<Skill>()};
   foreach(var v in Arr(obj["categories"])){var c=(Dictionary<string,object>)v;incoming.categories.Add(new Category{id=Str(c,"id"),name=Str(c,"name"),color=Str(c,"color"),mark=Str(c,"mark")});}
   foreach(var v in Arr(obj["skills"])){var x=(Dictionary<string,object>)v;var s=new Skill{id=Str(x,"id"),created=Now(),favorite=x.ContainsKey("favorite")&&Convert.ToBoolean(x["favorite"]),history=new List<Revision>()};ReadLegacyRevision(s,x,created);if(x.ContainsKey("history"))foreach(var h in Arr(x["history"])){var r=new Revision();ReadLegacyRevision(r,(Dictionary<string,object>)h,created);s.history.Add(r);}incoming.skills.Add(s);}
-  Validate(incoming);RenameLegacyDesignCategory(incoming);EnsureStoryboard(incoming);EnsureAnimation(incoming);incoming.schemaVersion=130;Data=incoming;if(!Save())throw new IOException("无法保存迁移结果。");created.Clear();
+  Validate(incoming);RenameLegacyDesignCategory(incoming);EnsureStoryboard(incoming);EnsureAnimation(incoming);OrderCategories(incoming);incoming.schemaVersion=130;Data=incoming;if(!Save())throw new IOException("无法保存迁移结果。");created.Clear();
  }
  static object[] Arr(object o){var a=o as object[];return a??new object[0];}
  static string Str(Dictionary<string,object> d,string key){return d.ContainsKey(key)?Convert.ToString(d[key]):"";}

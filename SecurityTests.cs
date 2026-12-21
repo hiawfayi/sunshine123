@@ -13,6 +13,8 @@ namespace RocketSkillDesk {
     Check(data.categories[0].name=="设计类技能"&&data.categories[0].id=="format"&&data.categories[0].mark=="设"&&data.categories[1].name=="自定义分类","preserve category identity and custom names");
     Check(data.skills[0].category=="format"&&data.skills[0].history[0].category=="format"&&!Desk.RenameLegacyDesignCategory(data),"preserve skill and history references; idempotent");
     Check(Desk.EnsureStoryboard(data)&&data.categories[2].name=="分镜技能"&&data.categories[2].id=="storyboard"&&!Desk.EnsureStoryboard(data),"create storyboard category once");
+    var reel=new Category{id="reel",name="Reel 技能"};var speech=new Category{id="speech",name="口播技能"};var animation=new Category{id="animation",name="动画技能"};var storyboard=new Category{id="storyboard",name="分镜技能"};var extra=new Category{id="extra",name="自定义"};var ordered=new LibraryData{categories=new System.Collections.Generic.List<Category>{reel,speech,animation,extra,storyboard}};
+    Check(Desk.OrderCategories(ordered)&&ordered.categories[0]==speech&&ordered.categories[1]==reel&&ordered.categories[2]==animation&&ordered.categories[3]==storyboard&&ordered.categories[4]==extra&&!Desk.OrderCategories(ordered),"category ordering is stable and idempotent");
     Check(ReleaseCheck.Compare("1.0.10","1.0.9")==1,"numeric version 1.0.10 > 1.0.9");
     Check(ReleaseCheck.Compare("v1.3.2","1.3.2.0")==0,"equal versions");
     Check(ReleaseCheck.Compare("2.0.0","10.0.0")==-1,"major version numeric");
