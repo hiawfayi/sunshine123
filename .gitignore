@@ -6,3 +6,10 @@
 .env
 .env.*
 !.env.example
+
+*.pfx
+*.p12
+*.key
+*私人技能库*.zip
+*加密发布*.zip
+*安全加固*.zip
